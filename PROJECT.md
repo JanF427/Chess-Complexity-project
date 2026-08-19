@@ -28,8 +28,8 @@ The remaining need is a new ML codebase to evaluate error probability and size i
 
 ## 5. Expected Outputs
 
-- Timestamped training artifacts under `results/model_runs/`, including the configuration, game splits, feature columns, trained models, regression and classification metrics, calibration results, feature importance, logs, and evaluation plot.
-- Ranked position analyses under `results/fen_search/` and per-band probabilities for requested FEN positions.
+- Timestamped training artifacts under `results/new results/model_runs/`, including the configuration, game splits, feature columns, trained models, regression and classification metrics, calibration results, feature importance, logs, and evaluation plot.
+- Ranked position analyses under `results/new results/fen_search/` and per-band probabilities for requested FEN positions.
 - Concise findings that state the tested population, configuration, held-out metrics, limitations, and file locations.
 - Scoped source, test, or documentation changes in the active implementation area named by the approved request. Do not place new implementation work under `legacy model/`.
 
@@ -64,7 +64,7 @@ Agent workflow: validate the data and approved population -> preprocess and engi
 - Keep games wholly within one split and evaluate final results only on the held-out test games.
 - Preserve the existing CPL-band definitions and training configuration unless a human approves a scientific change.
 - Match inference features to the saved training configuration and exact feature-column order.
-- Keep active source portable relative to the project root, preserve the `data/` and `results/` layout, and create new timestamped outputs rather than overwriting prior evidence.
+- Keep active source portable relative to the project root, preserve the `data/` and active `results/new results/` layout, and create new timestamped outputs rather than overwriting prior evidence.
 - Before any full-dataset feature extraction, training, or tuning run, validate the complete pipeline with a bounded sample or reduced configuration. The small run must finish without unhandled errors, preserve game-disjoint splits, and produce the expected schema and artifacts before a full run may begin. A compatible saved feature checkpoint may be used to test the checkpoint-loading path instead of repeating extraction. Multi-hour runs still require explicit human approval.
 
 ### Prohibited
@@ -95,6 +95,8 @@ The agent is responsible for validating inputs, preserving split and feature con
 The agent may independently inspect repository files, select the latest complete compatible model run, perform non-destructive data checks, run targeted tests, diagnose failures, and create new timestamped reports or artifacts within the established method.
 
 The agent must stop and ask a human before downloading large datasets; starting a multi-hour or multi-day Stockfish/training job; deleting, overwriting, or moving source data or prior results; changing CPL bands, populations, feature definitions, split policy, or evaluation criteria; incurring cost; publishing data, models, conclusions, or public releases; merging a pull request; or declaring a model scientifically acceptable when no acceptance threshold has been defined. Task-scoped source changes may be pushed to the authorized private GitHub repository as draft pull requests under the standing instruction in `AGENTS.md`.
+
+Before deleting any directory that contains files or subdirectories, the agent must report the exact target path and a contents summary (including file count and total size where practical) and obtain explicit user confirmation. An explicitly requested empty-directory deletion may proceed without an additional confirmation.
 
 ## 10. Definition of Done and Required Evidence
 

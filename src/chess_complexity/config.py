@@ -1,0 +1,260 @@
+"""Typed TOML configuration for the active project codebase."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+import tomllib
+
+from chess_complexity.paths import ProjectPaths, find_project_root, resolve_project_path
+
+
+class ConfigError(ValueError):
+    """Raised when a project configuration is incomplete or internally inconsistent."""
+
+
+@dataclass(frozen=True)
+class SplitConfig:
+    train_games: int
+    calibration_games: int
+    test_games: int
+    random_seed: int
+
+    @property
+    def total_games(self) -> int:
+        return self.train_games + self.calibration_games + self.test_games
+
+
+@dataclass(frozen=True)
+class FeatureConfig:
+    use_fen: bool
+    use_clock: bool
+    use_eval_stats: bool
+    checkpoint_filename: str
+
+
+@dataclass(frozen=True)
+class TargetBand:
+    name: str
+    minimum: float | None
+    maximum: float | None
+    decision_threshold: float
+
+
+@dataclass(frozen=True)
+class TargetConfig:
+    regression_cpl_cap_pawns: float
+    bands: tuple[TargetBand, ...]
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    calibration_method: str
+    regression_tuning_trials: int
+    classifier_tuning_trials: int
+    classifier_tuning_objective: str
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    log_level: str
+    worker_threads: int
+    device: str
+
+
+@dataclass(frozen=True)
+class ProjectConfig:
+    source_file: Path
+    name: str
+    random_seed: int
+    paths: ProjectPaths
+    sample_games: int
+    sample_games_randomly: bool
+    game_pool_random_seed: int
+    split: SplitConfig
+    features: FeatureConfig
+    targets: TargetConfig
+    model: ModelConfig
+    runtime: RuntimeConfig
+
+
+def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    value = raw.get(name)
+    if not isinstance(value, dict):
+        raise ConfigError(f"Missing or invalid [{name}] section.")
+    return value
+
+
+def _required(section: dict[str, Any], key: str, section_name: str) -> Any:
+    if key not in section:
+        raise ConfigError(f"Missing required setting [{section_name}].{key}.")
+    return section[key]
+
+
+def load_config(
+    config_path: str | Path = "configs/default.toml",
+    *,
+    project_root: Path | None = None,
+) -> ProjectConfig:
+    """Load project configuration, resolving all paths from the project root."""
+
+    root = (project_root or find_project_root()).resolve()
+    source_file = resolve_project_path(config_path, root)
+    if not source_file.is_file():
+        raise ConfigError(f"Configuration file does not exist: {source_file}")
+
+    with source_file.open("rb") as handle:
+        raw = tomllib.load(handle)
+
+    project = _section(raw, "project")
+    paths = _section(raw, "paths")
+    data = _section(raw, "data")
+    split = _section(raw, "split")
+    features = _section(raw, "features")
+    targets = _section(raw, "targets")
+    model = _section(raw, "model")
+    runtime = _section(raw, "runtime")
+
+    raw_bands = targets.get("bands")
+    if not isinstance(raw_bands, list) or not raw_bands:
+        raise ConfigError("[targets] must define at least one [[targets.bands]] entry.")
+
+    bands = tuple(
+        TargetBand(
+            name=str(_required(item, "name", "targets.bands")),
+            minimum=float(item["minimum"]) if "minimum" in item else None,
+            maximum=float(item["maximum"]) if "maximum" in item else None,
+            decision_threshold=float(
+                _required(item, "decision_threshold", "targets.bands")
+            ),
+        )
+        for item in raw_bands
+    )
+
+    project_paths = ProjectPaths(
+        project_root=root,
+        data_csv=resolve_project_path(_required(paths, "data_csv", "paths"), root),
+        results_dir=resolve_project_path(_required(paths, "results_dir", "paths"), root),
+        model_runs_dir=resolve_project_path(
+            _required(paths, "model_runs_dir", "paths"), root
+        ),
+        fen_search_dir=resolve_project_path(
+            _required(paths, "fen_search_dir", "paths"), root
+        ),
+        logs_dir=resolve_project_path(_required(paths, "logs_dir", "paths"), root),
+    )
+
+    config = ProjectConfig(
+        source_file=source_file,
+        name=str(_required(project, "name", "project")),
+        random_seed=int(_required(project, "random_seed", "project")),
+        paths=project_paths,
+        sample_games=int(_required(data, "sample_games", "data")),
+        sample_games_randomly=bool(
+            _required(data, "sample_games_randomly", "data")
+        ),
+        game_pool_random_seed=int(
+            _required(data, "game_pool_random_seed", "data")
+        ),
+        split=SplitConfig(
+            train_games=int(_required(split, "train_games", "split")),
+            calibration_games=int(
+                _required(split, "calibration_games", "split")
+            ),
+            test_games=int(_required(split, "test_games", "split")),
+            random_seed=int(_required(split, "random_seed", "split")),
+        ),
+        features=FeatureConfig(
+            use_fen=bool(_required(features, "use_fen", "features")),
+            use_clock=bool(_required(features, "use_clock", "features")),
+            use_eval_stats=bool(
+                _required(features, "use_eval_stats", "features")
+            ),
+            checkpoint_filename=str(
+                _required(features, "checkpoint_filename", "features")
+            ),
+        ),
+        targets=TargetConfig(
+            regression_cpl_cap_pawns=float(
+                _required(targets, "regression_cpl_cap_pawns", "targets")
+            ),
+            bands=bands,
+        ),
+        model=ModelConfig(
+            calibration_method=str(
+                _required(model, "calibration_method", "model")
+            ),
+            regression_tuning_trials=int(
+                _required(model, "regression_tuning_trials", "model")
+            ),
+            classifier_tuning_trials=int(
+                _required(model, "classifier_tuning_trials", "model")
+            ),
+            classifier_tuning_objective=str(
+                _required(model, "classifier_tuning_objective", "model")
+            ),
+        ),
+        runtime=RuntimeConfig(
+            log_level=str(_required(runtime, "log_level", "runtime")).upper(),
+            worker_threads=int(
+                _required(runtime, "worker_threads", "runtime")
+            ),
+            device=str(_required(runtime, "device", "runtime")).lower(),
+        ),
+    )
+    validate_config(config)
+    return config
+
+
+def validate_config(config: ProjectConfig, *, require_data: bool = False) -> None:
+    """Validate structural invariants without loading a source dataset."""
+
+    if config.sample_games <= 0:
+        raise ConfigError("data.sample_games must be positive.")
+    if min(
+        config.split.train_games,
+        config.split.calibration_games,
+        config.split.test_games,
+    ) <= 0:
+        raise ConfigError("All game split counts must be positive.")
+    if config.split.total_games != config.sample_games:
+        raise ConfigError(
+            "The train, calibration, and test game counts must sum to data.sample_games."
+        )
+    if config.targets.regression_cpl_cap_pawns <= 0:
+        raise ConfigError("targets.regression_cpl_cap_pawns must be positive.")
+    if config.runtime.worker_threads <= 0:
+        raise ConfigError("runtime.worker_threads must be positive.")
+    if config.runtime.log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        raise ConfigError(f"Unsupported runtime.log_level: {config.runtime.log_level}")
+
+    names = [band.name for band in config.targets.bands]
+    if len(names) != len(set(names)):
+        raise ConfigError("CPL band names must be unique.")
+
+    previous_upper: float | None = None
+    for index, band in enumerate(config.targets.bands):
+        if not 0 < band.decision_threshold < 1:
+            raise ConfigError(
+                f"Decision threshold for {band.name} must be between 0 and 1."
+            )
+        if index == 0 and band.minimum is not None:
+            raise ConfigError("The first CPL band must have no minimum.")
+        if index > 0 and band.minimum != previous_upper:
+            raise ConfigError(f"CPL bands are not contiguous before {band.name}.")
+        if band.maximum is not None and band.minimum is not None:
+            if band.maximum <= band.minimum:
+                raise ConfigError(f"Invalid CPL bounds for {band.name}.")
+        previous_upper = band.maximum
+
+    if previous_upper is not None:
+        raise ConfigError("The final CPL band must have no maximum.")
+
+    root = config.paths.project_root
+    for directory in config.paths.output_directories:
+        if not directory.is_relative_to(root):
+            raise ConfigError(f"Output path must stay within the project: {directory}")
+
+    if require_data and not config.paths.data_csv.is_file():
+        raise ConfigError(f"Configured dataset does not exist: {config.paths.data_csv}")
