@@ -1,0 +1,69 @@
+[project]
+name = "Chess Complexity and Move-Error Risk"
+random_seed = 42
+
+[paths]
+data_csv = "data/data_higher_ELO.csv"
+results_dir = "results"
+model_runs_dir = "results/model_runs"
+fen_search_dir = "results/fen_search"
+logs_dir = "results/logs"
+
+[data]
+sample_games = 24000
+sample_games_randomly = true
+game_pool_random_seed = 42
+
+[split]
+train_games = 20000
+calibration_games = 2000
+test_games = 2000
+random_seed = 43
+
+[features]
+use_fen = true
+use_clock = false
+use_eval_stats = false
+checkpoint_filename = "feature_extraction_checkpoint.pkl"
+
+[targets]
+regression_cpl_cap_pawns = 10.0
+
+[[targets.bands]]
+name = "accurate"
+maximum = 0.3
+decision_threshold = 0.40
+
+[[targets.bands]]
+name = "inaccuracy"
+minimum = 0.3
+maximum = 1.0
+decision_threshold = 0.30
+
+[[targets.bands]]
+name = "mistake"
+minimum = 1.0
+maximum = 2.0
+decision_threshold = 0.15
+
+[[targets.bands]]
+name = "blunder"
+minimum = 2.0
+maximum = 5.0
+decision_threshold = 0.10
+
+[[targets.bands]]
+name = "severe_blunder"
+minimum = 5.0
+decision_threshold = 0.05
+
+[model]
+calibration_method = "sigmoid"
+regression_tuning_trials = 15
+classifier_tuning_trials = 15
+classifier_tuning_objective = "pr_auc"
+
+[runtime]
+log_level = "INFO"
+worker_threads = 4
+device = "cpu"

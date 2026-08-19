@@ -1,0 +1,37 @@
+from pathlib import Path
+import unittest
+
+from chess_complexity.config import load_config
+from chess_complexity.paths import find_project_root
+
+
+class DefaultConfigTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = find_project_root(Path(__file__))
+        cls.config = load_config(project_root=cls.root)
+
+    def test_default_split_is_complete(self):
+        self.assertEqual(self.config.sample_games, 24_000)
+        self.assertEqual(self.config.split.total_games, self.config.sample_games)
+
+    def test_cpl_bands_are_exclusive_and_contiguous(self):
+        bands = self.config.targets.bands
+        self.assertIsNone(bands[0].minimum)
+        self.assertIsNone(bands[-1].maximum)
+        for left, right in zip(bands, bands[1:]):
+            self.assertEqual(left.maximum, right.minimum)
+
+    def test_output_paths_are_project_relative(self):
+        for path in self.config.paths.output_directories:
+            self.assertTrue(path.is_relative_to(self.root))
+
+    def test_default_dataset_matches_higher_elo_source(self):
+        self.assertEqual(
+            self.config.paths.data_csv,
+            self.root / "data" / "data_higher_ELO.csv",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

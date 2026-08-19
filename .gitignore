@@ -1,7 +1,7 @@
 # Large local datasets and generated model artifacts
-data/
-results/
-tmp/
+/data/
+/results/
+/tmp/
 
 # Python environments and caches
 .venv/

@@ -2,12 +2,30 @@
 
 This folder is organized into the following working areas:
 
+- `src/chess_complexity/`: active Python package.
+- `configs/`: versioned experiment and runtime configuration.
+- `tests/`: active automated tests.
 - `legacy model/`: previous Python source, tests, and archived snapshots; reference only unless a legacy edit is explicitly requested.
 - `data/`: raw CSV datasets.
 - `results/`: trained models, metrics, FEN-search outputs, and logs.
 - `.agents/skills/`: reusable project procedures.
 
-Create new active implementation code outside `legacy model/` in the location named by the approved task.
+Create new active implementation code under `src/chess_complexity/`. Keep command
+configuration under `configs/` and active tests under `tests/`.
+
+## Active Commands
+
+The `chess-complexity` command currently provides configuration validation,
+result-directory initialization, and a roadmap status view. Stable command names
+are reserved for later implementation phases:
+
+- `extract-features`
+- `train`
+- `search-fens`
+- `predict-fen`
+
+Until implemented, reserved commands exit with a clear message and do not create
+analysis artifacts.
 
 ## Main Scripts
 
