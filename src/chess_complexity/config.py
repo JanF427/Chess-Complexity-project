@@ -139,6 +139,9 @@ def load_config(
         model_runs_dir=resolve_project_path(
             _required(paths, "model_runs_dir", "paths"), root
         ),
+        legacy_model_runs_dir=resolve_project_path(
+            _required(paths, "legacy_model_runs_dir", "paths"), root
+        ),
         fen_search_dir=resolve_project_path(
             _required(paths, "fen_search_dir", "paths"), root
         ),

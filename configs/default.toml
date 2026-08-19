@@ -6,6 +6,7 @@ random_seed = 42
 data_csv = "data/data_higher_ELO.csv"
 results_dir = "results/new results"
 model_runs_dir = "results/new results/model_runs"
+legacy_model_runs_dir = "results/new results/legacy_model_runs"
 fen_search_dir = "results/new results/fen_search"
 logs_dir = "results/new results/logs"
 
