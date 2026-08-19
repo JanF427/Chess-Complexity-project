@@ -1,0 +1,26 @@
+# Large local datasets and generated model artifacts
+data/
+results/
+tmp/
+
+# Python environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.pkl
+*.joblib
+
+# Local IDE and operating-system metadata
+.idea/
+.vscode/
+.DS_Store
+._*
+Thumbs.db
+
+# Secrets and local configuration
+.env
+.env.*
+*.key
+*.pem
