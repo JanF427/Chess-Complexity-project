@@ -4,10 +4,10 @@ random_seed = 42
 
 [paths]
 data_csv = "data/data_higher_ELO.csv"
-results_dir = "results"
-model_runs_dir = "results/model_runs"
-fen_search_dir = "results/fen_search"
-logs_dir = "results/logs"
+results_dir = "results/new results"
+model_runs_dir = "results/new results/model_runs"
+fen_search_dir = "results/new results/fen_search"
+logs_dir = "results/new results/logs"
 
 [data]
 sample_games = 24000

@@ -67,4 +67,6 @@ python -m unittest discover -s tests -v
 ```
 
 Large source datasets and generated artifacts remain local and ignored by Git.
-New model outputs will use timestamped directories under `results/model_runs/`.
+New model outputs will use timestamped directories under
+`results/new results/model_runs/`; FEN-search outputs and logs are saved under
+the same active-results root.

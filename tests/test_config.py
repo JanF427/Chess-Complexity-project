@@ -26,6 +26,13 @@ class DefaultConfigTests(unittest.TestCase):
         for path in self.config.paths.output_directories:
             self.assertTrue(path.is_relative_to(self.root))
 
+    def test_active_outputs_use_new_results_root(self):
+        active_root = self.root / "results" / "new results"
+        self.assertEqual(self.config.paths.results_dir, active_root)
+        self.assertTrue(self.config.paths.model_runs_dir.is_relative_to(active_root))
+        self.assertTrue(self.config.paths.fen_search_dir.is_relative_to(active_root))
+        self.assertTrue(self.config.paths.logs_dir.is_relative_to(active_root))
+
     def test_default_dataset_matches_higher_elo_source(self):
         self.assertEqual(
             self.config.paths.data_csv,
