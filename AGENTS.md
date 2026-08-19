@@ -23,7 +23,8 @@
 - `PROJECT_LAYOUT.md` - folder and workflow overview
 - `legacy model/` - previous implementation and archived snapshots; reference only
 - `data/` - large local source datasets; never publish or modify in place
-- `results/` - generated models, metrics, logs, and analyses; never publish by default
+- `results/new results/` - active generated models, metrics, logs, and analyses; never publish by default
+- `results/legacy results/` - archived generated models, metrics, logs, and analyses; never publish by default
 - `.agents/skills/` - reusable project procedures
 
 ## Tools and Skills

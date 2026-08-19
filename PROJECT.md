@@ -64,7 +64,7 @@ Agent workflow: validate the data and approved population -> preprocess and engi
 - Keep games wholly within one split and evaluate final results only on the held-out test games.
 - Preserve the existing CPL-band definitions and training configuration unless a human approves a scientific change.
 - Match inference features to the saved training configuration and exact feature-column order.
-- Keep active source portable relative to the project root, preserve the `data/` and `results/` layout, and create new timestamped outputs rather than overwriting prior evidence.
+- Keep active source portable relative to the project root, preserve the `data/` and active `results/new results/` layout, and create new timestamped outputs rather than overwriting prior evidence.
 - Before any full-dataset feature extraction, training, or tuning run, validate the complete pipeline with a bounded sample or reduced configuration. The small run must finish without unhandled errors, preserve game-disjoint splits, and produce the expected schema and artifacts before a full run may begin. A compatible saved feature checkpoint may be used to test the checkpoint-loading path instead of repeating extraction. Multi-hour runs still require explicit human approval.
 
 ### Prohibited

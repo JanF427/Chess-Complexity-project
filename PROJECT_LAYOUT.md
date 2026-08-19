@@ -7,7 +7,8 @@ This folder is organized into the following working areas:
 - `tests/`: active automated tests.
 - `legacy model/`: previous Python source, tests, and archived snapshots; reference only unless a legacy edit is explicitly requested.
 - `data/`: raw CSV datasets.
-- `results/`: trained models, metrics, FEN-search outputs, and logs.
+- `results/new results/`: active trained models, metrics, FEN-search outputs, and logs.
+- `results/legacy results/`: archived outputs retained for reference.
 - `.agents/skills/`: reusable project procedures.
 
 Create new active implementation code under `src/chess_complexity/`. Keep command
