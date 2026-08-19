@@ -46,7 +46,6 @@ class ProjectPaths:
     data_csv: Path
     results_dir: Path
     model_runs_dir: Path
-    legacy_model_runs_dir: Path
     fen_search_dir: Path
     logs_dir: Path
 
@@ -55,7 +54,6 @@ class ProjectPaths:
         return (
             self.results_dir,
             self.model_runs_dir,
-            self.legacy_model_runs_dir,
             self.fen_search_dir,
             self.logs_dir,
         )

@@ -30,9 +30,6 @@ class DefaultConfigTests(unittest.TestCase):
         active_root = self.root / "results" / "new results"
         self.assertEqual(self.config.paths.results_dir, active_root)
         self.assertTrue(self.config.paths.model_runs_dir.is_relative_to(active_root))
-        self.assertTrue(
-            self.config.paths.legacy_model_runs_dir.is_relative_to(active_root)
-        )
         self.assertTrue(self.config.paths.fen_search_dir.is_relative_to(active_root))
         self.assertTrue(self.config.paths.logs_dir.is_relative_to(active_root))
 
