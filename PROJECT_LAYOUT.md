@@ -39,7 +39,7 @@ Do not treat these scripts as the active implementation or modify them unless th
 
 ## Results Layout
 
-- `results/model_runs/`: current model-training runs.
-- `results/legacy_model_runs/`: older model runs retained for reference.
-- `results/fen_search/`: risky-FEN outputs and follow-up analyses.
-- `results/logs/`: captured console output and error logs.
+- `results/new results/model_runs/`: current model-training runs.
+- `results/new results/legacy_model_runs/`: older model runs retained for reference.
+- `results/new results/fen_search/`: risky-FEN outputs and follow-up analyses.
+- `results/new results/logs/`: captured console output and error logs.

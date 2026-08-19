@@ -28,8 +28,8 @@ The remaining need is a new ML codebase to evaluate error probability and size i
 
 ## 5. Expected Outputs
 
-- Timestamped training artifacts under `results/model_runs/`, including the configuration, game splits, feature columns, trained models, regression and classification metrics, calibration results, feature importance, logs, and evaluation plot.
-- Ranked position analyses under `results/fen_search/` and per-band probabilities for requested FEN positions.
+- Timestamped training artifacts under `results/new results/model_runs/`, including the configuration, game splits, feature columns, trained models, regression and classification metrics, calibration results, feature importance, logs, and evaluation plot.
+- Ranked position analyses under `results/new results/fen_search/` and per-band probabilities for requested FEN positions.
 - Concise findings that state the tested population, configuration, held-out metrics, limitations, and file locations.
 - Scoped source, test, or documentation changes in the active implementation area named by the approved request. Do not place new implementation work under `legacy model/`.
 
