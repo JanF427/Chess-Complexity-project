@@ -96,6 +96,8 @@ The agent may independently inspect repository files, select the latest complete
 
 The agent must stop and ask a human before downloading large datasets; starting a multi-hour or multi-day Stockfish/training job; deleting, overwriting, or moving source data or prior results; changing CPL bands, populations, feature definitions, split policy, or evaluation criteria; incurring cost; publishing data, models, conclusions, or public releases; merging a pull request; or declaring a model scientifically acceptable when no acceptance threshold has been defined. Task-scoped source changes may be pushed to the authorized private GitHub repository as draft pull requests under the standing instruction in `AGENTS.md`.
 
+Before deleting any directory that contains files or subdirectories, the agent must report the exact target path and a contents summary (including file count and total size where practical) and obtain explicit user confirmation. An explicitly requested empty-directory deletion may proceed without an additional confirmation.
+
 ## 10. Definition of Done and Required Evidence
 
 | Completion condition | Required evidence |
