@@ -8,7 +8,10 @@
 venv/
 env/
 __pycache__/
+.pytest_cache/
+.ruff_cache/
 *.py[cod]
+*.egg-info/
 *.pkl
 *.joblib
 

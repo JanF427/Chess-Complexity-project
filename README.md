@@ -9,9 +9,8 @@ modified as part of active development.
 
 ## Current implementation status
 
-Phase 2 of the project roadmap is complete: the package structure,
-configuration system, portable paths, command-line interface, logging setup,
-dependency metadata, and lightweight test harness are present.
+The active package foundation is present. M1-T01 adds a reproducible CPU model
+environment; the data, training, and inference workflows remain planned.
 
 The data, feature, modeling, and inference commands are intentionally marked as
 planned. Later phases will implement them without changing their public command
@@ -19,25 +18,27 @@ names.
 
 ## Setup
 
-Python 3.11 or newer is required.
+Python 3.11 or newer is supported. The reference development environment is
+64-bit Python 3.12 managed by [uv](https://docs.astral.sh/uv/).
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
+uv python install 3.12
+uv sync --extra cpu --extra dev --locked
 ```
 
-The dependency installation includes the project's existing scientific stack,
-including pandas, python-chess, scikit-learn, XGBoost, and Optuna.
+The ignored `.venv` is created automatically. The `cpu` extra adds FLAML,
+SHAP, LightGBM, and CatBoost to the existing scientific stack, including
+pandas, python-chess, scikit-learn, XGBoost, and Optuna. The default project
+configuration remains CPU-only; this setup does not enable GPU execution.
 
 ## Commands
 
-After installation:
+After synchronization:
 
 ```powershell
-chess-complexity workflow-status
-chess-complexity --config configs/default.toml validate-config --require-data
-chess-complexity --config configs/default.toml init-results
+uv run --locked --extra cpu --extra dev chess-complexity workflow-status
+uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml validate-config --require-data
+uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml init-results
 ```
 
 Without installing the package, use the source tree directly:
@@ -59,11 +60,13 @@ clear status message instead of pretending that an analysis ran.
 
 ## Tests
 
-The Phase 2 checks use only the Python standard library:
+Run the project checks in the locked CPU environment:
 
 ```powershell
-$env:PYTHONPATH = "src"
-python -m unittest discover -s tests -v
+uv lock --check
+uv pip check
+uv run --locked --extra cpu --extra dev pytest
+uv run --locked --extra cpu --extra dev ruff check tests/test_cpu_environment.py
 ```
 
 Large source datasets and generated artifacts remain local and ignored by Git.

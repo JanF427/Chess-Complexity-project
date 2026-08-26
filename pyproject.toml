@@ -23,6 +23,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cpu = [
+  "catboost",
+  "flaml[automl]",
+  "lightgbm",
+  "shap",
+]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]

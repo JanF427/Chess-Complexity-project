@@ -1,0 +1,104 @@
+# CPU Model Build With Legacy Functional Parity
+
+This roadmap builds the active model and workflow first. It removes the former research-definition phase and focuses on a CPU-optimized, model-agnostic replacement for the legacy capabilities. Every task follows the homework loop: **SELECT HUMAN → PLAN AGENT → REVIEW HUMAN → EXECUTE AGENT → CHECK/REPORT → REVIEW HUMAN → UPDATE ROADMAP**.
+
+## Status overview
+
+| Task | Status | Dependency |
+| --- | --- | --- |
+| M1-T01 Environment | In review | — |
+| M1-T02 Data/checkpoint pipeline | Not started | M1-T01 |
+| M1-T03 Leakage-safe training | Not started | M1-T02 |
+| M1-T04 CPU model baselines | Not started | M1-T03 |
+| M1-T05 FLAML search | Not started | M1-T04 |
+| M1-T06 CPU runtime optimization | Not started | M1-T05 |
+| M1-T07 SHAP explainability | Not started | M1-T05 |
+| M1-T08 Single-FEN scoring | Not started | M1-T06 |
+| M1-T09 High-risk position search | Not started | M1-T08 |
+
+## Task cards
+
+### M1-T01 — Install the CPU Model Environment
+- **Goal:** Enable CPU ML libraries in the active package.
+- **Input:** `pyproject.toml`, approved Python environment, approved dependencies.
+- **Output:** `.venv`, locked dependencies, environment report.
+- **Definition of Done:** Tests, configuration validation, FLAML, SHAP, scikit-learn, LightGBM, CatBoost, and optional XGBoost imports succeed.
+- **Status:** In review.
+- **Evidence:** `.python-version`, `uv.lock`, CPU import smoke test, and `docs/environment/M1-T01.md`.
+- **Dependencies and approvals:** M1-T01 installation approval was granted on 2026-08-26; future dependency changes still require approval.
+
+### M1-T02 — Build the Data and Checkpoint Pipeline
+- **Goal:** Create reusable, CPU-efficient training data from the raw CSV.
+- **Input:** Source CSV, default configuration, legacy-compatible feature definitions.
+- **Output:** Chunked reader, schema validation, pre-move FEN reconstruction, feature extraction, fingerprinted checkpoint, ordered feature manifest.
+- **Definition of Done:** Compatible checkpoints reload without extraction; incompatible source/configuration is rejected.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T01; bounded processing only.
+
+### M1-T03 — Implement Leakage-Safe Model Training
+- **Goal:** Produce reproducible regression and five-band move-quality probability models.
+- **Input:** Compatible checkpoint and CPL-band/split settings.
+- **Output:** `train`, capped log-CPL regression, multiclass classifier, optional one-vs-rest mode, calibration, metrics, split IDs, saved model contract.
+- **Definition of Done:** Tests prove game-disjoint splits, target exclusivity, no leakage, exact feature order, and model reload.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T02; target/split changes require approval.
+
+### M1-T04 — Establish Comparable CPU Baselines
+- **Goal:** Compare simple and tree-based model families before AutoML.
+- **Input:** Fixed checkpoint, fixed game splits, common model interface.
+- **Output:** Dummy, linear, HistGradientBoosting, Extra Trees, Random Forest, LightGBM, CatBoost, and optional XGBoost results.
+- **Definition of Done:** Each model records held-out metrics, calibration quality, training time, peak memory, model size, and FEN latency.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T03; long runs require approval.
+
+### M1-T05 — Add FLAML Search
+- **Goal:** Search CPU model families and hyperparameters efficiently.
+- **Input:** Training games only, group-aware folds, fixed checkpoint, approved time budget.
+- **Output:** FLAML leaderboard, selected configurations, runtime records, reproducible saved models.
+- **Definition of Done:** No game crosses folds; calibration games are reserved; test games remain untouched until final evaluation.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T04; search scope/time budget require approval.
+
+### M1-T06 — Optimize CPU Runtime
+- **Goal:** Select the fastest stable configuration for the Ryzen CPU.
+- **Input:** Fixed workload and top candidate models.
+- **Output:** `benchmark-runtime` report for extraction, loading, training, AutoML, calibration, evaluation, and FEN scoring.
+- **Definition of Done:** Compare 4, 8, 12, and 16 threads; select the fastest stable setting below 75% RAM use; save it in config and run metadata.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T05; benchmark duration requires approval.
+
+### M1-T07 — Add SHAP Explainability
+- **Goal:** Explain shortlisted CPU models without causal claims.
+- **Input:** Top models, feature manifest, bounded held-out sample.
+- **Output:** Global, per-band, and local explanations for representative FENs.
+- **Definition of Done:** Every explanation identifies model run, feature order, sample, and limitations.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T05.
+
+### M1-T08 — Implement Single-FEN Scoring
+- **Goal:** Match the legacy `predict_error_chances.py` capability.
+- **Input:** Valid FEN, optional clock, saved active model run.
+- **Output:** `predict-fen` with calibrated band probabilities, thresholds, model/feature identities, warnings, and elapsed time.
+- **Definition of Done:** Invalid FENs fail clearly; missing inputs are reported; inference order exactly matches training order.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T06.
+
+### M1-T09 — Implement High-Risk Position Search
+- **Goal:** Match the legacy `find_high_risk_fens.py` capability.
+- **Input:** Saved model run, source CSV, selected split, top-N request.
+- **Output:** `search-fens` ranked overall/per-band positions with probabilities, identities, split, and filters.
+- **Definition of Done:** Training configuration and feature manifest are reused; split boundaries are respected; reproducible outputs are saved under `results/new results/fen_search/`; functional parity is reported without claiming identical predictions.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T08; source data remains read-only and search scope bounded.
+
+## Public interfaces
+- `extract-features`
+- `train --model <name>`
+- `train --automl flaml --time-budget-minutes <n>`
+- `benchmark-runtime --mode extract|train|automl|predict-fen --worker-threads <n>`
+- `predict-fen --fen <FEN> [--clock-seconds <n>]`
+- `search-fens --model-run <path> --split <test|calibration|train|unused> --top-n <n>`
+
+## Completion target
+
+After M1-T09, the active codebase supports the legacy workflow’s core functions—training, calibrated move-quality scoring, single-FEN prediction, and high-risk position search—through a reproducible CPU-optimized model interface. Different model families may produce different probabilities; functional parity does not promise numerically identical predictions.
