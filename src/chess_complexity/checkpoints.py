@@ -1,0 +1,223 @@
+"""Immutable feature-checkpoint creation, loading, and compatibility checks."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from chess_complexity.config import ProjectConfig
+from chess_complexity.data.pipeline import load_game_sample, reconstruct_pre_move_positions
+from chess_complexity.features.clock import CLOCK_FEATURE_COLUMNS, add_clock_features
+from chess_complexity.features.eval import (
+    _eval_columns,
+    _eval_depth_columns,
+    eval_feature_columns,
+    extract_eval_features,
+)
+from chess_complexity.features.fen import extract_fen_features, fen_feature_group_columns
+
+CHECKPOINT_VERSION = 1
+METADATA_NAME = "checkpoint_metadata.json"
+MANIFEST_NAME = "feature_group_manifest.json"
+PREDICTOR_COLUMNS_NAME = "feature_columns.csv"
+
+
+class CheckpointCompatibilityError(ValueError):
+    """Raised when a checkpoint cannot be safely reused."""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def source_identity(path: Path, schema: list[str]) -> dict[str, Any]:
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "sha256": sha256_file(path),
+        "size_bytes": stat.st_size,
+        "modified_ns": stat.st_mtime_ns,
+        "columns": schema,
+    }
+
+
+def effective_extraction_config(
+    config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None
+) -> dict[str, Any]:
+    return {
+        "checkpoint_version": CHECKPOINT_VERSION,
+        "sample_games": config.sample_games if games is None else games,
+        "sample_games_randomly": config.sample_games_randomly if random_sample is None else random_sample,
+        "game_pool_random_seed": config.game_pool_random_seed,
+        "use_fen": config.features.use_fen,
+        "fen_feature_groups": list(config.features.fen_feature_groups),
+        "use_clock": config.features.use_clock,
+        "use_eval_stats": config.features.use_eval_stats,
+        "eval_top_j": config.features.eval_top_j,
+        "eval_mate_pawns": config.features.eval_mate_pawns,
+        "forced_line_gap_pawns": config.features.forced_line_gap_pawns,
+    }
+
+
+def fingerprint(value: dict[str, Any]) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _fen_record(args: tuple[str, dict[str, bool]]) -> dict[str, float]:
+    fen, enabled = args
+    return extract_fen_features(fen, enabled)
+
+
+def extract_frame(
+    config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None
+) -> tuple[pd.DataFrame, dict[str, list[str]], dict[str, Any]]:
+    effective = effective_extraction_config(config, games=games, random_sample=random_sample)
+    source = config.paths.data_csv
+    raw = load_game_sample(
+        source,
+        games=effective["sample_games"],
+        random_sample=effective["sample_games_randomly"],
+        seed=config.game_pool_random_seed,
+        chunk_rows=config.chunk_rows,
+    )
+    frame, summary = reconstruct_pre_move_positions(raw)
+    enabled = {name: True for name in config.features.fen_feature_groups}
+    manifest: dict[str, list[str]] = {"fen": []}
+    if config.features.use_fen:
+        feature_groups = fen_feature_group_columns(config.features.fen_feature_groups)
+        manifest["fen"] = [column for columns in feature_groups.values() for column in columns]
+        payload = [(fen, enabled) for fen in frame["pre_fen"].tolist()]
+        if config.runtime.worker_threads > 1:
+            with ProcessPoolExecutor(max_workers=config.runtime.worker_threads) as executor:
+                records = list(executor.map(_fen_record, payload, chunksize=32))
+        else:
+            records = [_fen_record(item) for item in payload]
+        frame = pd.concat([frame, pd.DataFrame(records)], axis=1)
+    if config.features.use_clock:
+        frame = add_clock_features(frame)
+        manifest["clock"] = list(CLOCK_FEATURE_COLUMNS)
+    else:
+        manifest["clock"] = []
+    if config.features.use_eval_stats:
+        eval_cols, depth_cols = _eval_columns(frame), _eval_depth_columns(frame)
+        records = [
+            extract_eval_features(
+                row, eval_cols, depth_cols,
+                {name: True for name in ("best_eval", "eval_mean", "best_second_gap", "avg_top_j_gap", "eval_range", "mate_distance", "forced_line", "max_depth_eval_swing")},
+                config.features.eval_mate_pawns, config.features.eval_top_j,
+                config.features.forced_line_gap_pawns,
+            )
+            for _, row in frame.iterrows()
+        ]
+        frame = pd.concat([frame, pd.DataFrame(records)], axis=1)
+        manifest["eval"] = eval_feature_columns(
+            {name: True for name in ("best_eval", "eval_mean", "best_second_gap", "avg_top_j_gap", "eval_range", "mate_distance", "forced_line", "max_depth_eval_swing")},
+            config.features.eval_top_j,
+        )
+    else:
+        manifest["eval"] = []
+    frame = frame.rename(columns={"GameNum": "game_id", "GameID": "source_game_id", "MoveNumber": "full_move", "CPL": "raw_cpl"})
+    details = {"rows": len(frame), "games": summary.games, "dropped_first_rows": summary.dropped_first_rows}
+    return frame, manifest, details
+
+
+def _predictor_columns(manifest: dict[str, list[str]]) -> list[str]:
+    return manifest["fen"] + manifest["clock"] + manifest["eval"]
+
+
+def create_checkpoint(
+    config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None
+) -> Path:
+    """Extract a new immutable checkpoint directory and return its path."""
+
+    frame, manifest, details = extract_frame(config, games=games, random_sample=random_sample)
+    effective = effective_extraction_config(config, games=games, random_sample=random_sample)
+    schema = pd.read_csv(config.paths.data_csv, nrows=0).columns.tolist()
+    identity = source_identity(config.paths.data_csv, schema)
+    root = config.paths.model_runs_dir
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
+    final = root / f"{stamp}__feature_checkpoint"
+    index = 2
+    while final.exists():
+        final = root / f"{stamp}__feature_checkpoint_{index}"
+        index += 1
+    temp = Path(tempfile.mkdtemp(prefix=".checkpoint-", dir=root))
+    try:
+        checkpoint = temp / config.features.checkpoint_filename
+        frame.to_pickle(checkpoint)
+        predictors = _predictor_columns(manifest)
+        pd.DataFrame({"column": predictors}).to_csv(temp / PREDICTOR_COLUMNS_NAME, index=False)
+        (temp / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        metadata = {
+            "checkpoint_version": CHECKPOINT_VERSION,
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "checkpoint_file": checkpoint.name,
+            "checkpoint_sha256": sha256_file(checkpoint),
+            "source": identity,
+            "extraction": effective,
+            "extraction_fingerprint": fingerprint(effective),
+            "predictor_columns": predictors,
+            "frame_columns": frame.columns.tolist(),
+            "details": details,
+        }
+        (temp / METADATA_NAME).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        temp.replace(final)
+    except Exception:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
+    return final
+
+
+def _mismatches(metadata: dict[str, Any], config: ProjectConfig, games: int | None, random_sample: bool | None) -> list[str]:
+    expected = effective_extraction_config(config, games=games, random_sample=random_sample)
+    mismatches: list[str] = []
+    if metadata.get("checkpoint_version") != CHECKPOINT_VERSION:
+        mismatches.append("checkpoint version")
+    if metadata.get("extraction_fingerprint") != fingerprint(expected):
+        mismatches.append("extraction configuration")
+    schema = pd.read_csv(config.paths.data_csv, nrows=0).columns.tolist()
+    if metadata.get("source") != source_identity(config.paths.data_csv, schema):
+        mismatches.append("source identity")
+    return mismatches
+
+
+def load_checkpoint(
+    directory: Path,
+    config: ProjectConfig,
+    *,
+    games: int | None = None,
+    random_sample: bool | None = None,
+) -> pd.DataFrame:
+    directory = directory.resolve()
+    metadata_file = directory / METADATA_NAME
+    if not metadata_file.is_file():
+        raise CheckpointCompatibilityError(f"Checkpoint metadata is missing: {metadata_file}")
+    metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+    mismatches = _mismatches(metadata, config, games, random_sample)
+    if mismatches:
+        raise CheckpointCompatibilityError("Incompatible checkpoint: " + ", ".join(mismatches))
+    checkpoint = directory / str(metadata.get("checkpoint_file", ""))
+    if not checkpoint.is_file() or sha256_file(checkpoint) != metadata.get("checkpoint_sha256"):
+        raise CheckpointCompatibilityError("Checkpoint artifact is missing or corrupt.")
+    frame = pd.read_pickle(checkpoint)
+    predictors = metadata.get("predictor_columns", [])
+    if frame.columns.tolist() != metadata.get("frame_columns") or any(column not in frame for column in predictors):
+        raise CheckpointCompatibilityError("Checkpoint column manifest does not match its artifact.")
+    forbidden = {"log_cpl", "mistake_category", "preassigned_data_split"}
+    if forbidden & set(frame.columns):
+        raise CheckpointCompatibilityError("Checkpoint contains M1-T03 target or split fields.")
+    return frame

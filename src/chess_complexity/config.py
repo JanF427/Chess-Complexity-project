@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-import tomllib
 
 from chess_complexity.paths import ProjectPaths, find_project_root, resolve_project_path
 
 
 class ConfigError(ValueError):
     """Raised when a project configuration is incomplete or internally inconsistent."""
+
+
+KNOWN_FEN_FEATURE_GROUPS = frozenset(
+    {
+        "material_piece_count", "mobility", "castling_king_history", "center_pawn_structure",
+        "loose_hanging_material", "captures_contact", "checks_king_danger", "tactical_motifs",
+        "king_adjacent_hanging", "queen_activity", "passed_pawns", "heavy_piece_infiltration",
+        "game_progress", "direct_threats", "king_escape", "open_file_pressure", "phase_flags",
+        "move_safety", "static_exchange", "choice_difficulty", "forcing_threats", "sound_tactics",
+        "pawn_races",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +44,10 @@ class FeatureConfig:
     use_clock: bool
     use_eval_stats: bool
     checkpoint_filename: str
+    fen_feature_groups: tuple[str, ...]
+    eval_top_j: int
+    eval_mate_pawns: float
+    forced_line_gap_pawns: float
 
 
 @dataclass(frozen=True)
@@ -72,6 +88,7 @@ class ProjectConfig:
     sample_games: int
     sample_games_randomly: bool
     game_pool_random_seed: int
+    chunk_rows: int
     split: SplitConfig
     features: FeatureConfig
     targets: TargetConfig
@@ -157,6 +174,7 @@ def load_config(
         game_pool_random_seed=int(
             _required(data, "game_pool_random_seed", "data")
         ),
+        chunk_rows=int(_required(data, "chunk_rows", "data")),
         split=SplitConfig(
             train_games=int(_required(split, "train_games", "split")),
             calibration_games=int(
@@ -173,6 +191,15 @@ def load_config(
             ),
             checkpoint_filename=str(
                 _required(features, "checkpoint_filename", "features")
+            ),
+            fen_feature_groups=tuple(
+                str(value)
+                for value in _required(features, "fen_feature_groups", "features")
+            ),
+            eval_top_j=int(_required(features, "eval_top_j", "features")),
+            eval_mate_pawns=float(_required(features, "eval_mate_pawns", "features")),
+            forced_line_gap_pawns=float(
+                _required(features, "forced_line_gap_pawns", "features")
             ),
         ),
         targets=TargetConfig(
@@ -212,6 +239,17 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
 
     if config.sample_games <= 0:
         raise ConfigError("data.sample_games must be positive.")
+    if config.chunk_rows <= 0:
+        raise ConfigError("data.chunk_rows must be positive.")
+    if not config.features.fen_feature_groups:
+        raise ConfigError("features.fen_feature_groups must not be empty.")
+    if len(config.features.fen_feature_groups) != len(set(config.features.fen_feature_groups)):
+        raise ConfigError("features.fen_feature_groups must be unique.")
+    unknown_groups = sorted(set(config.features.fen_feature_groups) - KNOWN_FEN_FEATURE_GROUPS)
+    if unknown_groups:
+        raise ConfigError(f"Unknown FEN feature groups: {', '.join(unknown_groups)}.")
+    if config.features.eval_top_j <= 0 or config.features.eval_mate_pawns <= 0:
+        raise ConfigError("Evaluation extraction settings must be positive.")
     if min(
         config.split.train_games,
         config.split.calibration_games,
@@ -243,9 +281,12 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
             raise ConfigError("The first CPL band must have no minimum.")
         if index > 0 and band.minimum != previous_upper:
             raise ConfigError(f"CPL bands are not contiguous before {band.name}.")
-        if band.maximum is not None and band.minimum is not None:
-            if band.maximum <= band.minimum:
-                raise ConfigError(f"Invalid CPL bounds for {band.name}.")
+        if (
+            band.maximum is not None
+            and band.minimum is not None
+            and band.maximum <= band.minimum
+        ):
+            raise ConfigError(f"Invalid CPL bounds for {band.name}.")
         previous_upper = band.maximum
 
     if previous_upper is not None:

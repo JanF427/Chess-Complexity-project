@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
-from typing import Sequence
+from collections.abc import Sequence
+from pathlib import Path
 
+from chess_complexity.checkpoints import (
+    CheckpointCompatibilityError,
+    create_checkpoint,
+    load_checkpoint,
+)
 from chess_complexity.config import ConfigError, load_config, validate_config
 
-
 PLANNED_COMMANDS = {
-    "extract-features": "Phase 3: data and feature pipeline",
     "train": "Phases 4-6: leakage-safe modeling and baseline reproduction",
     "search-fens": "Phase 8: high-risk position search",
     "predict-fen": "Phase 8: single-FEN inference",
@@ -46,8 +49,17 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "init-results", help="Create the configured generated-output directories."
     )
-    subparsers.add_parser(
-        "extract-features", help="Reserved for the Phase 3 feature workflow."
+    extract_parser = subparsers.add_parser(
+        "extract-features", help="Create or reuse a validated feature checkpoint."
+    )
+    extract_parser.add_argument("--sample-games", type=int, help="Override sampled game count.")
+    extract_parser.add_argument(
+        "--sampling-mode", choices=("random", "first"),
+        help="Override random or first-games sampling for this checkpoint.",
+    )
+    extract_parser.add_argument(
+        "--reuse-checkpoint", type=Path,
+        help="Load this exact compatible checkpoint instead of extracting features.",
     )
     subparsers.add_parser("train", help="Reserved for model training and evaluation.")
     subparsers.add_parser(
@@ -67,6 +79,7 @@ def _print_workflow_status() -> None:
     print("Implemented:")
     print("  validate-config  validate typed TOML and structural invariants")
     print("  init-results     create canonical generated-output directories")
+    print("  extract-features create or reload a validated feature checkpoint")
     print("Planned:")
     for command, phase in PLANNED_COMMANDS.items():
         print(f"  {command:<17}{phase}")
@@ -92,7 +105,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             for directory in config.paths.output_directories:
                 print(directory)
             return 0
-    except ConfigError as exc:
+        if args.command == "extract-features":
+            if args.sample_games is not None and args.sample_games <= 0:
+                raise ConfigError("--sample-games must be positive.")
+            random_sample = None
+            if args.sampling_mode is not None:
+                random_sample = args.sampling_mode == "random"
+            if args.reuse_checkpoint is not None:
+                frame = load_checkpoint(
+                    args.reuse_checkpoint, config,
+                    games=args.sample_games, random_sample=random_sample,
+                )
+                print(f"Reused compatible checkpoint: {args.reuse_checkpoint.resolve()}")
+                print(f"Games: {frame['game_id'].nunique()} | rows: {len(frame)}")
+                return 0
+            directory = create_checkpoint(config, games=args.sample_games, random_sample=random_sample)
+            print(f"Created feature checkpoint: {directory}")
+            return 0
+    except (ConfigError, CheckpointCompatibilityError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 

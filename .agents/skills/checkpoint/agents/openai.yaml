@@ -1,0 +1,6 @@
+interface:
+  display_name: "Checkpoint"
+  short_description: "Resolve and version chess feature checkpoints"
+  default_prompt: "Use $checkpoint to resolve a compatible feature checkpoint for this workflow."
+policy:
+  allow_implicit_invocation: true

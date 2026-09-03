@@ -12,9 +12,8 @@ modified as part of active development.
 The active package foundation is present. M1-T01 adds a reproducible CPU model
 environment; the data, training, and inference workflows remain planned.
 
-The data, feature, modeling, and inference commands are intentionally marked as
-planned. Later phases will implement them without changing their public command
-names.
+The feature-checkpoint workflow is implemented. Modeling and inference commands
+remain planned for later milestones.
 
 ## Setup
 
@@ -39,6 +38,7 @@ After synchronization:
 uv run --locked --extra cpu --extra dev chess-complexity workflow-status
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml validate-config --require-data
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml init-results
+uv run --locked --extra cpu --extra dev chess-complexity extract-features --sample-games 2 --sampling-mode first
 ```
 
 Without installing the package, use the source tree directly:
@@ -48,15 +48,22 @@ $env:PYTHONPATH = "src"
 python -m chess_complexity workflow-status
 ```
 
-The reserved workflow commands are:
+The remaining reserved workflow commands are:
 
-- `extract-features`
 - `train`
 - `search-fens`
 - `predict-fen --fen "..."`
 
 Until their corresponding phases are implemented, these commands exit with a
 clear status message instead of pretending that an analysis ran.
+
+`extract-features` writes a timestamped immutable checkpoint under
+`results/new results/model_runs/`. Reuse one only with an exact source and
+extraction-configuration match:
+
+```powershell
+chess-complexity extract-features --sample-games 2 --sampling-mode first --reuse-checkpoint "results/new results/model_runs/<checkpoint>"
+```
 
 ## Tests
 

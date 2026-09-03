@@ -7,7 +7,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 | Task | Status | Dependency |
 | --- | --- | --- |
 | M1-T01 Environment | In review | — |
-| M1-T02 Data/checkpoint pipeline | Not started | M1-T01 |
+| M1-T02 Data/checkpoint pipeline | In review | M1-T01 |
 | M1-T03 Leakage-safe training | Not started | M1-T02 |
 | M1-T04 CPU model baselines | Not started | M1-T03 |
 | M1-T05 FLAML search | Not started | M1-T04 |
@@ -32,7 +32,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Input:** Source CSV, default configuration, legacy-compatible feature definitions.
 - **Output:** Chunked reader, schema validation, pre-move FEN reconstruction, feature extraction, fingerprinted checkpoint, ordered feature manifest.
 - **Definition of Done:** Compatible checkpoints reload without extraction; incompatible source/configuration is rejected.
-- **Status:** Not started.
+- **Status:** In review.
 - **Dependencies and approvals:** Depends on M1-T01; bounded processing only.
 
 ### M1-T03 — Implement Leakage-Safe Model Training
