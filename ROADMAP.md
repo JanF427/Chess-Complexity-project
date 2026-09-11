@@ -6,8 +6,8 @@ This roadmap builds the active model and workflow first. It removes the former r
 
 | Task | Status | Dependency |
 | --- | --- | --- |
-| M1-T01 Environment | In review | — |
-| M1-T02 Data/checkpoint pipeline | In review | M1-T01 |
+| M1-T01 Environment | Done | — |
+| M1-T02 Data/checkpoint pipeline | Done | M1-T01 |
 | M1-T03 Leakage-safe training | Not started | M1-T02 |
 | M1-T04 CPU model baselines | Not started | M1-T03 |
 | M1-T05 FLAML search | Not started | M1-T04 |
@@ -23,7 +23,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Input:** `pyproject.toml`, approved Python environment, approved dependencies.
 - **Output:** `.venv`, locked dependencies, environment report.
 - **Definition of Done:** Tests, configuration validation, FLAML, SHAP, scikit-learn, LightGBM, CatBoost, and optional XGBoost imports succeed.
-- **Status:** In review.
+- **Status:** Done — approved on 2026-09-11.
 - **Evidence:** `.python-version`, `uv.lock`, CPU import smoke test, and `docs/environment/M1-T01.md`.
 - **Dependencies and approvals:** M1-T01 installation approval was granted on 2026-08-26; future dependency changes still require approval.
 
@@ -32,7 +32,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Input:** Source CSV, default configuration, legacy-compatible feature definitions.
 - **Output:** Chunked reader, schema validation, pre-move FEN reconstruction, feature extraction, fingerprinted checkpoint, ordered feature manifest.
 - **Definition of Done:** Compatible checkpoints reload without extraction; incompatible source/configuration is rejected.
-- **Status:** In review.
+- **Status:** Done — approved on 2026-09-11.
 - **Dependencies and approvals:** Depends on M1-T01; bounded processing only.
 
 ### M1-T03 — Implement Leakage-Safe Model Training
