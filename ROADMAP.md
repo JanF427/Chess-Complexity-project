@@ -10,7 +10,8 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T02 Data/checkpoint pipeline | Done | M1-T01 |
 | M1-T03 Leakage-safe training | Implemented — pending human review | M1-T02 |
 | M1-T04 CPU model baselines | Not started | M1-T03 |
-| M1-T05 FLAML search | Not started | M1-T04 |
+| M1-T04b Classification strategy comparison | Not started | M1-T04 |
+| M1-T05 FLAML search | Not started | M1-T04b |
 | M1-T06 CPU runtime optimization | Not started | M1-T05 |
 | M1-T07 SHAP explainability | Not started | M1-T05 |
 | M1-T08 Single-FEN scoring | Not started | M1-T06 |
@@ -44,20 +45,28 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Dependencies and approvals:** Depends on M1-T02; target/split changes require approval.
 
 ### M1-T04 — Establish Comparable CPU Baselines
-- **Goal:** Compare simple and tree-based model families before AutoML.
+- **Goal:** Compare simple and tree-based model families before AutoML, using multiclass classification as the initial baseline.
 - **Input:** Fixed checkpoint, fixed game splits, common model interface.
 - **Output:** Dummy, linear, HistGradientBoosting, Extra Trees, Random Forest, LightGBM, CatBoost, and optional XGBoost results.
 - **Definition of Done:** Each model records held-out metrics, calibration quality, training time, peak memory, model size, and FEN latency.
 - **Status:** Not started.
 - **Dependencies and approvals:** Depends on M1-T03; long runs require approval.
 
+### M1-T04b — Compare Multiclass and One-vs-Rest Classification
+- **Goal:** Screen one multiclass classifier against five separate band classifiers within the same one or two promising model families from M1-T04.
+- **Input:** Same checkpoint, ordered features, game partitions, CPL bands, calibration method, and approved total compute budget for each strategy.
+- **Output:** Per-band PR-AUC, ROC-AUC, calibration quality, runtime, and peak-memory comparison; retained family–strategy combinations for M1-T05.
+- **Definition of Done:** Compare both strategies using game-disjoint validation within the training partition. Fit any calibration used for screening on a separate game-disjoint subset of training games; reserve the outer calibration games for final calibration and test games for final evaluation. Apply the one-vs-rest compute budget across all five classifiers combined. Report probability normalization semantics explicitly. Carry both strategies into M1-T05 when evidence does not clearly favor one; final selection follows tuning and human review.
+- **Status:** Not started.
+- **Dependencies and approvals:** Depends on M1-T04; implementation includes the deferred one-vs-rest mode. Long runs and comparison budgets require approval.
+
 ### M1-T05 — Add FLAML Search
 - **Goal:** Search CPU model families and hyperparameters efficiently.
-- **Input:** Training games only, group-aware folds, fixed checkpoint, approved time budget.
+- **Input:** Family–strategy combinations retained by M1-T04b, training games only, group-aware folds, fixed checkpoint, approved time budget.
 - **Output:** FLAML leaderboard, selected configurations, runtime records, reproducible saved models.
 - **Definition of Done:** No game crosses folds; calibration games are reserved; test games remain untouched until final evaluation.
 - **Status:** Not started.
-- **Dependencies and approvals:** Depends on M1-T04; search scope/time budget require approval.
+- **Dependencies and approvals:** Depends on M1-T04b; search scope/time budget require approval.
 
 ### M1-T06 — Optimize CPU Runtime
 - **Goal:** Select the fastest stable configuration for the Ryzen CPU.
