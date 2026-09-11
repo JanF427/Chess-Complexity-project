@@ -8,7 +8,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 | --- | --- | --- |
 | M1-T01 Environment | Done | — |
 | M1-T02 Data/checkpoint pipeline | Done | M1-T01 |
-| M1-T03 Leakage-safe training | Not started | M1-T02 |
+| M1-T03 Leakage-safe training | Implemented — pending human review | M1-T02 |
 | M1-T04 CPU model baselines | Not started | M1-T03 |
 | M1-T05 FLAML search | Not started | M1-T04 |
 | M1-T06 CPU runtime optimization | Not started | M1-T05 |
@@ -40,7 +40,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Input:** Compatible checkpoint and CPL-band/split settings.
 - **Output:** `train`, capped log-CPL regression, multiclass classifier, optional one-vs-rest mode, calibration, metrics, split IDs, saved model contract.
 - **Definition of Done:** Tests prove game-disjoint splits, target exclusivity, no leakage, exact feature order, and model reload.
-- **Status:** Not started.
+- **Status:** Implemented — pending human review.
 - **Dependencies and approvals:** Depends on M1-T02; target/split changes require approval.
 
 ### M1-T04 — Establish Comparable CPU Baselines

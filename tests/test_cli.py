@@ -1,6 +1,6 @@
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-import unittest
 
 from chess_complexity.cli import main
 
@@ -21,12 +21,12 @@ class CliTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertIn("Configuration valid", output.getvalue())
 
-    def test_planned_training_command_fails_clearly(self):
+    def test_training_requires_a_checkpoint(self):
         errors = StringIO()
-        with redirect_stderr(errors):
-            exit_code = main(["train"])
-        self.assertEqual(exit_code, 2)
-        self.assertIn("scaffolded but not implemented", errors.getvalue())
+        with redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
+            main(["train"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--checkpoint", errors.getvalue())
 
 
 if __name__ == "__main__":

@@ -13,9 +13,9 @@ from chess_complexity.checkpoints import (
     load_checkpoint,
 )
 from chess_complexity.config import ConfigError, load_config, validate_config
+from chess_complexity.modeling.training import TrainingContractError, train_checkpoint
 
 PLANNED_COMMANDS = {
-    "train": "Phases 4-6: leakage-safe modeling and baseline reproduction",
     "search-fens": "Phase 8: high-risk position search",
     "predict-fen": "Phase 8: single-FEN inference",
 }
@@ -61,7 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--reuse-checkpoint", type=Path,
         help="Load this exact compatible checkpoint instead of extracting features.",
     )
-    subparsers.add_parser("train", help="Reserved for model training and evaluation.")
+    train_parser = subparsers.add_parser("train", help="Train leakage-safe models from a checkpoint.")
+    train_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact compatible feature checkpoint directory.")
+    train_parser.add_argument("--model", choices=("hist-gradient-boosting",), default="hist-gradient-boosting")
+    train_parser.add_argument("--split-game-ids", type=Path, help="Existing compatible game split CSV.")
     subparsers.add_parser(
         "search-fens", help="Reserved for high-risk FEN search."
     )
@@ -80,6 +83,7 @@ def _print_workflow_status() -> None:
     print("  validate-config  validate typed TOML and structural invariants")
     print("  init-results     create canonical generated-output directories")
     print("  extract-features create or reload a validated feature checkpoint")
+    print("  train            fit, calibrate, evaluate, and save HistGradientBoosting models")
     print("Planned:")
     for command, phase in PLANNED_COMMANDS.items():
         print(f"  {command:<17}{phase}")
@@ -122,7 +126,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             directory = create_checkpoint(config, games=args.sample_games, random_sample=random_sample)
             print(f"Created feature checkpoint: {directory}")
             return 0
-    except (ConfigError, CheckpointCompatibilityError) as exc:
+        if args.command == "train":
+            if args.model != config.model.family:
+                raise ConfigError(
+                    f"--model {args.model!r} does not match configured model.family {config.model.family!r}."
+                )
+            directory = train_checkpoint(args.checkpoint, config, split_file=args.split_game_ids)
+            print(f"Completed model run: {directory}")
+            return 0
+    except (ConfigError, CheckpointCompatibilityError, TrainingContractError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 

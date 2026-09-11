@@ -66,10 +66,16 @@ class TargetConfig:
 
 @dataclass(frozen=True)
 class ModelConfig:
+    family: str
     calibration_method: str
     regression_tuning_trials: int
     classifier_tuning_trials: int
     classifier_tuning_objective: str
+    tuning_enabled: bool
+    hist_gradient_boosting_max_iter: int
+    hist_gradient_boosting_learning_rate: float
+    hist_gradient_boosting_max_leaf_nodes: int
+    hist_gradient_boosting_min_samples_leaf: int
 
 
 @dataclass(frozen=True)
@@ -209,6 +215,7 @@ def load_config(
             bands=bands,
         ),
         model=ModelConfig(
+            family=str(model.get("family", "hist-gradient-boosting")),
             calibration_method=str(
                 _required(model, "calibration_method", "model")
             ),
@@ -220,6 +227,17 @@ def load_config(
             ),
             classifier_tuning_objective=str(
                 _required(model, "classifier_tuning_objective", "model")
+            ),
+            tuning_enabled=bool(model.get("tuning_enabled", False)),
+            hist_gradient_boosting_max_iter=int(model.get("hist_gradient_boosting_max_iter", 100)),
+            hist_gradient_boosting_learning_rate=float(
+                model.get("hist_gradient_boosting_learning_rate", 0.1)
+            ),
+            hist_gradient_boosting_max_leaf_nodes=int(
+                model.get("hist_gradient_boosting_max_leaf_nodes", 31)
+            ),
+            hist_gradient_boosting_min_samples_leaf=int(
+                model.get("hist_gradient_boosting_min_samples_leaf", 20)
             ),
         ),
         runtime=RuntimeConfig(
@@ -262,6 +280,18 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         )
     if config.targets.regression_cpl_cap_pawns <= 0:
         raise ConfigError("targets.regression_cpl_cap_pawns must be positive.")
+    if config.model.family != "hist-gradient-boosting":
+        raise ConfigError("M1-T03 supports only model.family = 'hist-gradient-boosting'.")
+    if config.model.calibration_method != "sigmoid":
+        raise ConfigError("M1-T03 supports only model.calibration_method = 'sigmoid'.")
+    if config.model.tuning_enabled:
+        raise ConfigError("Hyperparameter tuning is not implemented until M1-T05.")
+    if min(
+        config.model.hist_gradient_boosting_max_iter,
+        config.model.hist_gradient_boosting_max_leaf_nodes,
+        config.model.hist_gradient_boosting_min_samples_leaf,
+    ) <= 0 or config.model.hist_gradient_boosting_learning_rate <= 0:
+        raise ConfigError("HistGradientBoosting settings must be positive.")
     if config.runtime.worker_threads <= 0:
         raise ConfigError("runtime.worker_threads must be positive.")
     if config.runtime.log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:

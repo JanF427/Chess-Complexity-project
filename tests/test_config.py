@@ -1,5 +1,6 @@
-from pathlib import Path
 import unittest
+from itertools import pairwise
+from pathlib import Path
 
 from chess_complexity.config import load_config
 from chess_complexity.paths import find_project_root
@@ -14,12 +15,15 @@ class DefaultConfigTests(unittest.TestCase):
     def test_default_split_is_complete(self):
         self.assertEqual(self.config.sample_games, 24_000)
         self.assertEqual(self.config.split.total_games, self.config.sample_games)
+        self.assertEqual(self.config.runtime.worker_threads, 8)
+        self.assertEqual(self.config.model.family, "hist-gradient-boosting")
+        self.assertFalse(self.config.model.tuning_enabled)
 
     def test_cpl_bands_are_exclusive_and_contiguous(self):
         bands = self.config.targets.bands
         self.assertIsNone(bands[0].minimum)
         self.assertIsNone(bands[-1].maximum)
-        for left, right in zip(bands, bands[1:]):
+        for left, right in pairwise(bands):
             self.assertEqual(left.maximum, right.minimum)
 
     def test_output_paths_are_project_relative(self):

@@ -9,11 +9,11 @@ modified as part of active development.
 
 ## Current implementation status
 
-The active package foundation is present. M1-T01 adds a reproducible CPU model
-environment; the data, training, and inference workflows remain planned.
+The active package includes a reproducible CPU model environment, reusable
+feature checkpoints, and leakage-safe baseline training.
 
-The feature-checkpoint workflow is implemented. Modeling and inference commands
-remain planned for later milestones.
+The feature-checkpoint workflow and leakage-safe HistGradientBoosting training
+are implemented. Inference commands remain planned for later milestones.
 
 ## Setup
 
@@ -39,6 +39,7 @@ uv run --locked --extra cpu --extra dev chess-complexity workflow-status
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml validate-config --require-data
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml init-results
 uv run --locked --extra cpu --extra dev chess-complexity extract-features --sample-games 2 --sampling-mode first
+uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint "results/new results/model_runs/<checkpoint>"
 ```
 
 Without installing the package, use the source tree directly:
@@ -50,7 +51,6 @@ python -m chess_complexity workflow-status
 
 The remaining reserved workflow commands are:
 
-- `train`
 - `search-fens`
 - `predict-fen --fen "..."`
 
