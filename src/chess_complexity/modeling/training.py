@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import json
+import multiprocessing
 import platform
+import queue
 import shutil
 import tempfile
 import time
@@ -537,6 +539,18 @@ def train_checkpoint(
     return final
 
 
+def _baseline_worker(
+    checkpoint: Path, config: ProjectConfig, split_file: Path | None, family: str, result: Any
+) -> None:
+    """Run one baseline in an isolated process so its peak memory is attributable."""
+    try:
+        result.put({"status": "complete", "run": str(train_checkpoint(
+            checkpoint, config, split_file=split_file, model_family=family
+        ))})
+    except Exception as exc:  # noqa: BLE001 - return third-party errors to the suite report.
+        result.put({"status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+
+
 def benchmark_baselines(
     checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None,
     families: tuple[str, ...] = MODEL_FAMILIES, time_budget_minutes: float = 15.0,
@@ -572,8 +586,23 @@ def benchmark_baselines(
             records.append({"model_family": family, "status": "unstarted", "reason": "suite time budget exhausted"})
             status = "incomplete"
             continue
+        result: Any = multiprocessing.get_context("spawn").Queue()
+        worker = multiprocessing.get_context("spawn").Process(
+            target=_baseline_worker, args=(checkpoint, config, split_file, family, result)
+        )
+        worker.start()
+        worker.join(max(0, deadline - time.monotonic()))
+        if worker.is_alive():
+            worker.terminate()
+            worker.join()
+            records.append({"model_family": family, "status": "timed_out", "reason": "suite time budget exhausted"})
+            status = "incomplete"
+            continue
         try:
-            run = train_checkpoint(checkpoint, config, split_file=split_file, model_family=family)
+            outcome = result.get(timeout=1)
+            if outcome["status"] != "complete":
+                raise TrainingContractError(outcome["reason"])
+            run = Path(outcome["run"])
             metadata = json.loads((run / "training_config.json").read_text(encoding="utf-8"))
             classification = json.loads((run / "classification_metrics.json").read_text(encoding="utf-8"))
             regression = json.loads((run / "regression_metrics.json").read_text(encoding="utf-8"))
@@ -592,7 +621,7 @@ def benchmark_baselines(
             bands = pd.read_csv(run / "classification_band_metrics_calibrated.csv")
             band_records.extend(bands.assign(model_family=family).to_dict("records"))
             completed.append(family)
-        except Exception as exc:  # noqa: BLE001 - third-party baseline errors must remain reviewable.
+        except (TrainingContractError, OSError, queue.Empty, ValueError) as exc:
             records.append({"model_family": family, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
             status = "incomplete"
     comparison = pd.DataFrame(records)
