@@ -43,3 +43,6 @@ Do not treat these scripts as the active implementation or modify them unless th
 - `results/new results/model_runs/`: current model-training runs.
 - `results/new results/fen_search/`: risky-FEN outputs and follow-up analyses.
 - `results/new results/logs/`: captured console output and error logs.
+- `results/new results/logs/run_jobs/`: supervised run configuration snapshots,
+  live status, progress events, and stdout/stderr logs. Launch with
+  `python -m chess_complexity.run_jobs start`; see the `start-run` project skill.

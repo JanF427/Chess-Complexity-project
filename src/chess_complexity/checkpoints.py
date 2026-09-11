@@ -6,11 +6,12 @@ import hashlib
 import json
 import shutil
 import tempfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from chess_complexity.config import ProjectConfig
@@ -23,6 +24,7 @@ from chess_complexity.features.eval import (
     extract_eval_features,
 )
 from chess_complexity.features.fen import extract_fen_features, fen_feature_group_columns
+from chess_complexity.progress import PhaseProgress, ProgressCallback
 
 CHECKPOINT_VERSION = 1
 METADATA_NAME = "checkpoint_metadata.json"
@@ -81,8 +83,52 @@ def _fen_record(args: tuple[str, dict[str, bool]]) -> dict[str, float]:
     return extract_fen_features(fen, enabled)
 
 
+def _fen_batch(fens: list[str], enabled: dict[str, bool], columns: list[str]) -> np.ndarray:
+    return np.asarray([
+        [record[column] for column in columns]
+        for record in (extract_fen_features(fen, enabled) for fen in fens)
+    ], dtype=float)
+
+
+def extract_fen_matrix(
+    fens: list[str], enabled: dict[str, bool], columns: list[str], workers: int,
+    progress: ProgressCallback | None = None,
+) -> np.ndarray:
+    """Bound queued work and report completed batches without changing feature/row order."""
+    matrix = np.empty((len(fens), len(columns)), dtype=float)
+    tracker = PhaseProgress(progress, "extract_fen_features", len(fens))
+    batch_size = 32
+    if workers == 1:
+        for start in range(0, len(fens), batch_size):
+            chunk = _fen_batch(fens[start:start + batch_size], enabled, columns)
+            matrix[start:start + len(chunk)] = chunk
+            tracker.update(start + len(chunk))
+        return matrix
+    # Avoid submitting millions of tasks or accumulating per-row dictionaries in the parent.
+    # At most two batches per worker are outstanding; completed batches fill their exact rows.
+    with ProcessPoolExecutor(max_workers=workers) as executor:
+        pending = {}
+        next_row = completed = 0
+        while next_row < len(fens) or pending:
+            while next_row < len(fens) and len(pending) < workers * 2:
+                start = next_row
+                next_row += batch_size
+                pending[executor.submit(
+                    _fen_batch, fens[start:next_row], enabled, columns,
+                )] = start
+            done, _ = wait(pending, timeout=10, return_when=FIRST_COMPLETED)
+            for future in done:
+                start = pending.pop(future)
+                chunk = future.result()
+                matrix[start:start + len(chunk)] = chunk
+                completed += len(chunk)
+            tracker.update(completed, worker_processes=workers, queued_batches=len(pending))
+    return matrix
+
+
 def extract_frame(
-    config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None
+    config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None,
+    progress: ProgressCallback | None = None,
 ) -> tuple[pd.DataFrame, dict[str, list[str]], dict[str, Any]]:
     effective = effective_extraction_config(config, games=games, random_sample=random_sample)
     source = config.paths.data_csv
@@ -92,20 +138,21 @@ def extract_frame(
         random_sample=effective["sample_games_randomly"],
         seed=config.game_pool_random_seed,
         chunk_rows=config.chunk_rows,
+        progress=progress,
     )
-    frame, summary = reconstruct_pre_move_positions(raw)
+    frame, summary = reconstruct_pre_move_positions(raw, progress=progress)
+    del raw
     enabled = {name: True for name in config.features.fen_feature_groups}
     manifest: dict[str, list[str]] = {"fen": []}
     if config.features.use_fen:
         feature_groups = fen_feature_group_columns(config.features.fen_feature_groups)
         manifest["fen"] = [column for columns in feature_groups.values() for column in columns]
-        payload = [(fen, enabled) for fen in frame["pre_fen"].tolist()]
-        if config.runtime.worker_threads > 1:
-            with ProcessPoolExecutor(max_workers=config.runtime.worker_threads) as executor:
-                records = list(executor.map(_fen_record, payload, chunksize=32))
-        else:
-            records = [_fen_record(item) for item in payload]
-        frame = pd.concat([frame, pd.DataFrame(records)], axis=1)
+        matrix = extract_fen_matrix(
+            frame["pre_fen"].tolist(), enabled, manifest["fen"],
+            config.runtime.worker_threads, progress,
+        )
+        frame = pd.concat([frame, pd.DataFrame(matrix, columns=manifest["fen"])], axis=1)
+        del matrix
     if config.features.use_clock:
         frame = add_clock_features(frame)
         manifest["clock"] = list(CLOCK_FEATURE_COLUMNS)
@@ -139,13 +186,18 @@ def _predictor_columns(manifest: dict[str, list[str]]) -> list[str]:
 
 
 def create_checkpoint(
-    config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None
+    config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None,
+    progress: ProgressCallback | None = None,
 ) -> Path:
     """Extract a new immutable checkpoint directory and return its path."""
 
-    frame, manifest, details = extract_frame(config, games=games, random_sample=random_sample)
+    frame, manifest, details = extract_frame(
+        config, games=games, random_sample=random_sample, progress=progress,
+    )
     effective = effective_extraction_config(config, games=games, random_sample=random_sample)
     schema = pd.read_csv(config.paths.data_csv, nrows=0).columns.tolist()
+    if progress:
+        progress({"phase": "hash_source", "bytes": config.paths.data_csv.stat().st_size})
     identity = source_identity(config.paths.data_csv, schema)
     root = config.paths.model_runs_dir
     root.mkdir(parents=True, exist_ok=True)
@@ -157,6 +209,8 @@ def create_checkpoint(
         index += 1
     temp = Path(tempfile.mkdtemp(prefix=".checkpoint-", dir=root))
     try:
+        if progress:
+            progress({"phase": "write_checkpoint", "rows": len(frame)})
         checkpoint = temp / config.features.checkpoint_filename
         frame.to_pickle(checkpoint)
         predictors = _predictor_columns(manifest)
@@ -173,9 +227,12 @@ def create_checkpoint(
             "predictor_columns": predictors,
             "frame_columns": frame.columns.tolist(),
             "details": details,
+            "runtime": {"worker_processes": config.runtime.worker_threads},
         }
         (temp / METADATA_NAME).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         temp.replace(final)
+        if progress:
+            progress({"phase": "checkpoint_complete", "checkpoint": str(final), **details})
     except Exception:
         shutil.rmtree(temp, ignore_errors=True)
         raise

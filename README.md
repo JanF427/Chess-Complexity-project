@@ -71,6 +71,41 @@ and XGBoost CPU baselines using one immutable checkpoint and game split. Its
 reported latency is warmed prediction on precomputed feature rows; end-to-end
 FEN scoring remains part of the later inference milestone.
 
+## Supervised long runs
+
+For an approved long run, use the controller rather than launching independent
+extractors and checkpoint watchers. It snapshots configuration, records the actual
+controller PID and resources, prevents duplicate supervised runs with an OS lock,
+and passes its completed checkpoint directly to the benchmark. On Windows its
+worker tree is terminated if the controller exits.
+
+```powershell
+.venv/Scripts/python.exe -m chess_complexity.run_jobs start --config configs/default.toml --extraction-workers 12 --benchmark-minutes 360
+```
+
+The returned directory under `results/new results/logs/run_jobs/` contains
+`status.json`, `events.jsonl`, `stdout.log`, `stderr.log`, and an immutable config
+snapshot. Read `status.json` again after the launching command exits to confirm
+that its heartbeat and phase counts advance. The printed launcher PID may be
+an idle Windows virtual-environment redirector; use the controller PID in status
+and inspect its process tree before diagnosing or stopping a run.
+
+Progress reports source scanning, selected rows, pre-move validation, completed
+feature rows, hashing, checkpoint writing, and the current benchmark family.
+The feature ETA covers only that phase. A heartbeat alone does not prove that
+feature rows are advancing. Extraction uses bounded batches while preserving
+feature values and original row order; worker count is excluded from checkpoint
+compatibility.
+
+Use `--mode extract` for extraction only or `--checkpoint <exact-compatible-path>`
+to skip extraction and benchmark an existing checkpoint. After launcher changes,
+`--mode probe --benchmark-minutes 1` checks child processes and heartbeat without
+processing data. The project procedure is `.agents/skills/start-run/SKILL.md`.
+
+The controller does not enable automatic retries or notifications. A failed run
+keeps its logs and prevents downstream training; inspect its error before a new
+attempt. Long-run authorization is still required by the project contract.
+
 ## Tests
 
 Run the project checks in the locked CPU environment:

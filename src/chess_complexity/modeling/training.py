@@ -64,6 +64,7 @@ from chess_complexity.checkpoints import (
     sha256_file,
 )
 from chess_complexity.config import ProjectConfig
+from chess_complexity.progress import ProgressCallback
 
 RUN_VERSION = 1
 CLASS_COLUMN = "mistake_category"
@@ -442,7 +443,7 @@ def train_checkpoint(
     final = root / f"{stamp}__{family_slug}"
     suffix = 2
     while final.exists():
-        final = root / f"{stamp}__hist_gradient_boosting_{suffix}"
+        final = root / f"{stamp}__{family_slug}_{suffix}"
         suffix += 1
     temporary = Path(tempfile.mkdtemp(prefix=".training-", dir=root))
     started = time.monotonic()
@@ -554,6 +555,7 @@ def _baseline_worker(
 def benchmark_baselines(
     checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None,
     families: tuple[str, ...] = MODEL_FAMILIES, time_budget_minutes: float = 15.0,
+    progress: ProgressCallback | None = None,
 ) -> tuple[Path, bool]:
     """Run sequential fixed baselines and write a descriptive, reproducible comparison."""
     if time_budget_minutes <= 0:
@@ -575,6 +577,12 @@ def benchmark_baselines(
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
     suite = root / f"{stamp}__cpu_baselines"
     suite.mkdir()
+    # Persist one exact split assignment for all workers; release the large parent frames.
+    split_file = suite / "split_game_ids.csv"
+    assigned[["game_id", SPLIT_COLUMN]].drop_duplicates().sort_values("game_id").to_csv(
+        split_file, index=False,
+    )
+    del frame, assigned
     started = time.monotonic()
     deadline = started + time_budget_minutes * 60
     records: list[dict[str, Any]] = []
@@ -582,6 +590,10 @@ def benchmark_baselines(
     completed: list[str] = []
     status = "complete"
     for family in selected:
+        if progress:
+            progress({"phase": "benchmark_family", "family": family,
+                      "completed_families": len(completed), "total_families": len(selected),
+                      "comparison": str(suite)})
         if time.monotonic() >= deadline:
             records.append({"model_family": family, "status": "unstarted", "reason": "suite time budget exhausted"})
             status = "incomplete"
@@ -597,6 +609,8 @@ def benchmark_baselines(
             worker.join()
             records.append({"model_family": family, "status": "timed_out", "reason": "suite time budget exhausted"})
             status = "incomplete"
+            result.close()
+            worker.close()
             continue
         try:
             outcome = result.get(timeout=1)
@@ -624,6 +638,10 @@ def benchmark_baselines(
         except (TrainingContractError, OSError, queue.Empty, ValueError) as exc:
             records.append({"model_family": family, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
             status = "incomplete"
+        finally:
+            result.close()
+            worker.close()
+        pd.DataFrame(records).to_csv(suite / "baseline_comparison.csv", index=False)
     comparison = pd.DataFrame(records)
     comparison.to_csv(suite / "baseline_comparison.csv", index=False)
     pd.DataFrame(band_records).to_csv(suite / "baseline_band_comparison.csv", index=False)
