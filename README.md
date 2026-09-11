@@ -12,8 +12,8 @@ modified as part of active development.
 The active package includes a reproducible CPU model environment, reusable
 feature checkpoints, and leakage-safe baseline training.
 
-The feature-checkpoint workflow and leakage-safe HistGradientBoosting training
-are implemented. Inference commands remain planned for later milestones.
+The feature-checkpoint workflow and comparable CPU baseline training are
+implemented. Inference commands remain planned for later milestones.
 
 ## Setup
 
@@ -40,6 +40,7 @@ uv run --locked --extra cpu --extra dev chess-complexity --config configs/defaul
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml init-results
 uv run --locked --extra cpu --extra dev chess-complexity extract-features --sample-games 2 --sampling-mode first
 uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint "results/new results/model_runs/<checkpoint>"
+uv run --locked --extra cpu --extra dev chess-complexity --config configs/smoke_m1_t04a.toml benchmark-baselines --checkpoint "results/new results/model_runs/<checkpoint>" --time-budget-minutes 15
 ```
 
 Without installing the package, use the source tree directly:
@@ -64,6 +65,11 @@ extraction-configuration match:
 ```powershell
 chess-complexity extract-features --sample-games 2 --sampling-mode first --reuse-checkpoint "results/new results/model_runs/<checkpoint>"
 ```
+
+`benchmark-baselines` compares fixed dummy, linear, tree, LightGBM, CatBoost,
+and XGBoost CPU baselines using one immutable checkpoint and game split. Its
+reported latency is warmed prediction on precomputed feature rows; end-to-end
+FEN scoring remains part of the later inference milestone.
 
 ## Tests
 

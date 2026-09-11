@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import platform
+import shutil
 import tempfile
 import time
+import warnings
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,8 +24,18 @@ import numpy as np
 import pandas as pd
 import sklearn
 from sklearn.calibration import CalibratedClassifierCV, calibration_curve
-from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+from sklearn.dummy import DummyClassifier, DummyRegressor
+from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    ExtraTreesRegressor,
+    HistGradientBoostingClassifier,
+    HistGradientBoostingRegressor,
+    RandomForestClassifier,
+    RandomForestRegressor,
+)
 from sklearn.frozen import FrozenEstimator
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -36,6 +49,8 @@ from sklearn.metrics import (
     r2_score,
     roc_auc_score,
 )
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
 from chess_complexity.checkpoints import (
@@ -53,10 +68,75 @@ CLASS_COLUMN = "mistake_category"
 LOG_TARGET_COLUMN = "log_cpl"
 SPLIT_COLUMN = "preassigned_data_split"
 SPLITS = ("train", "calibration", "test")
+MODEL_FAMILIES = (
+    "dummy", "linear", "hist-gradient-boosting", "extra-trees", "random-forest",
+    "lightgbm", "catboost", "xgboost",
+)
 
 
 class TrainingContractError(ValueError):
     """Raised when a checkpoint, split, or saved model cannot be used safely."""
+
+
+def _pipeline(estimator: Any, *, scale: bool = False) -> Pipeline:
+    steps: list[tuple[str, Any]] = [
+        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
+    ]
+    if scale:
+        steps.append(("scaler", StandardScaler()))
+    steps.append(("estimator", estimator))
+    return Pipeline(steps)
+
+
+def build_estimators(family: str, config: ProjectConfig) -> tuple[Any, Any, dict[str, Any]]:
+    """Construct fixed CPU baseline estimators without hidden validation splits."""
+    if family not in MODEL_FAMILIES:
+        raise TrainingContractError(f"Unsupported baseline model family: {family}")
+    seed, workers = config.random_seed, config.runtime.worker_threads
+    if family == "dummy":
+        return DummyRegressor(strategy="mean"), DummyClassifier(strategy="prior"), {"preset": "mean/prior"}
+    if family == "linear":
+        return (
+            _pipeline(Ridge(alpha=1.0), scale=True),
+            _pipeline(LogisticRegression(C=1.0, solver="lbfgs", max_iter=1000, random_state=seed), scale=True),
+            {"preset": "ridge/logistic", "alpha": 1.0, "C": 1.0, "max_iter": 1000},
+        )
+    if family == "hist-gradient-boosting":
+        common = {
+            "learning_rate": config.model.hist_gradient_boosting_learning_rate,
+            "max_iter": config.model.hist_gradient_boosting_max_iter,
+            "max_leaf_nodes": config.model.hist_gradient_boosting_max_leaf_nodes,
+            "min_samples_leaf": config.model.hist_gradient_boosting_min_samples_leaf,
+            "early_stopping": False, "random_state": seed,
+        }
+        return HistGradientBoostingRegressor(**common), HistGradientBoostingClassifier(**common), common
+    if family in {"extra-trees", "random-forest"}:
+        regressor_type, classifier_type = (
+            (ExtraTreesRegressor, ExtraTreesClassifier) if family == "extra-trees"
+            else (RandomForestRegressor, RandomForestClassifier)
+        )
+        common = {"n_estimators": 100, "max_depth": 20, "min_samples_leaf": 2, "random_state": seed, "n_jobs": workers}
+        return _pipeline(regressor_type(**common)), _pipeline(classifier_type(**common)), common
+    if family == "lightgbm":
+        try:
+            from lightgbm import LGBMClassifier, LGBMRegressor
+        except ImportError as exc:
+            raise TrainingContractError("lightgbm is unavailable; install the cpu extra.") from exc
+        common = {"n_estimators": 100, "learning_rate": 0.1, "num_leaves": 31, "random_state": seed, "n_jobs": workers, "verbosity": -1}
+        return LGBMRegressor(objective="regression", **common), LGBMClassifier(objective="multiclass", **common), common
+    if family == "catboost":
+        try:
+            from catboost import CatBoostClassifier, CatBoostRegressor
+        except ImportError as exc:
+            raise TrainingContractError("catboost is unavailable; install the cpu extra.") from exc
+        common = {"iterations": 100, "learning_rate": 0.1, "depth": 6, "random_seed": seed, "thread_count": workers, "verbose": False, "allow_writing_files": False}
+        return CatBoostRegressor(loss_function="RMSE", **common), CatBoostClassifier(loss_function="MultiClass", **common), common
+    try:
+        from xgboost import XGBClassifier, XGBRegressor
+    except ImportError as exc:
+        raise TrainingContractError("xgboost is unavailable.") from exc
+    common = {"n_estimators": 100, "learning_rate": 0.1, "max_depth": 6, "random_state": seed, "n_jobs": workers, "tree_method": "hist"}
+    return XGBRegressor(objective="reg:squarederror", **common), XGBClassifier(objective="multi:softprob", **common), common
 
 
 def _json_default(value: Any) -> Any:
@@ -69,6 +149,19 @@ def _json_default(value: Any) -> Any:
 
 def _write_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, indent=2, default=_json_default), encoding="utf-8")
+
+
+def _resolved_parameters(estimator: Any) -> dict[str, Any]:
+    """Return JSON-safe resolved parameters without serializing estimator objects."""
+    parameters: dict[str, Any] = {}
+    for key, value in estimator.get_params(deep=True).items():
+        if value is None or isinstance(value, str | int | float | bool):
+            parameters[key] = value
+        elif isinstance(value, np.generic):
+            parameters[key] = value.item()
+        else:
+            parameters[key] = repr(value)
+    return parameters
 
 
 def _target_frame(frame: pd.DataFrame, config: ProjectConfig) -> pd.DataFrame:
@@ -269,7 +362,63 @@ def predict_run(directory: Path, features: pd.DataFrame) -> tuple[np.ndarray, np
     return regression.predict(values), calibrated.predict_proba(values)
 
 
-def train_checkpoint(checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None) -> Path:
+def _latency_ms(regressor: Any, calibrator: Any, row: pd.DataFrame) -> dict[str, float]:
+    """Measure warmed precomputed-feature prediction latency, excluding model load and FEN work."""
+    for _ in range(10):
+        regressor.predict(row)
+        calibrator.predict_proba(row)
+    regression, classification = [], []
+    for _ in range(100):
+        started = time.perf_counter()
+        regressor.predict(row)
+        regression.append((time.perf_counter() - started) * 1000)
+        started = time.perf_counter()
+        calibrator.predict_proba(row)
+        classification.append((time.perf_counter() - started) * 1000)
+    return {
+        "measurement": "warmed feature-row prediction latency; excludes loading and FEN extraction",
+        "regression_median_ms": float(np.median(regression)), "regression_p95_ms": float(np.percentile(regression, 95)),
+        "classification_median_ms": float(np.median(classification)), "classification_p95_ms": float(np.percentile(classification, 95)),
+    }
+
+
+def _markdown_table(frame: pd.DataFrame) -> str:
+    """Render a compact Markdown table without requiring the optional tabulate package."""
+    columns = frame.columns.tolist()
+    if not columns:
+        return "No results."
+    values = frame.fillna("").astype(str)
+    header = "| " + " | ".join(columns) + " |"
+    divider = "| " + " | ".join("---" for _ in columns) + " |"
+    rows = ["| " + " | ".join(row.replace("|", "\\|") for row in values.iloc[index]) + " |" for index in range(len(values))]
+    return "\n".join([header, divider, *rows])
+
+
+def _peak_memory_bytes() -> int | None:
+    """Read the Windows process peak working set without an extra dependency."""
+    if platform.system() != "Windows":
+        return None
+    class ProcessMemoryCountersEx(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_ulong), ("page_fault_count", ctypes.c_ulong),
+            ("peak_working_set_size", ctypes.c_size_t), ("working_set_size", ctypes.c_size_t),
+            ("quota_peak_paged_pool_usage", ctypes.c_size_t), ("quota_paged_pool_usage", ctypes.c_size_t),
+            ("quota_peak_non_paged_pool_usage", ctypes.c_size_t), ("quota_non_paged_pool_usage", ctypes.c_size_t),
+            ("pagefile_usage", ctypes.c_size_t), ("peak_pagefile_usage", ctypes.c_size_t),
+            ("private_usage", ctypes.c_size_t),
+        ]
+    counters = ProcessMemoryCountersEx()
+    counters.cb = ctypes.sizeof(counters)
+    success = ctypes.WinDLL("psapi").GetProcessMemoryInfo(
+        ctypes.WinDLL("kernel32").GetCurrentProcess(), ctypes.byref(counters), counters.cb
+    )
+    return int(counters.peak_working_set_size) if success else None
+
+
+def train_checkpoint(
+    checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None,
+    model_family: str | None = None,
+) -> Path:
     """Train and atomically save a timestamped, self-verifying model run."""
     checkpoint = checkpoint.resolve()
     try:
@@ -281,10 +430,14 @@ def train_checkpoint(checkpoint: Path, config: ProjectConfig, *, split_file: Pat
     frame = assign_splits(frame, config, split_file)
     _require_classes(frame, config)
     names = [band.name for band in config.targets.bands]
+    family = model_family or config.model.family
+    if family not in MODEL_FAMILIES:
+        raise TrainingContractError(f"Unsupported baseline model family: {family}")
     root = config.paths.model_runs_dir
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
-    final = root / f"{stamp}__hist_gradient_boosting"
+    family_slug = family.replace("-", "_")
+    final = root / f"{stamp}__{family_slug}"
     suffix = 2
     while final.exists():
         final = root / f"{stamp}__hist_gradient_boosting_{suffix}"
@@ -296,24 +449,30 @@ def train_checkpoint(checkpoint: Path, config: ProjectConfig, *, split_file: Pat
         calibration = frame.loc[frame[SPLIT_COLUMN] == "calibration"]
         test = frame.loc[frame[SPLIT_COLUMN] == "test"]
         X_train, X_calibration, X_test = train[predictors], calibration[predictors], test[predictors]
-        settings = config.model
-        common = {
-            "learning_rate": settings.hist_gradient_boosting_learning_rate,
-            "max_iter": settings.hist_gradient_boosting_max_iter,
-            "max_leaf_nodes": settings.hist_gradient_boosting_max_leaf_nodes,
-            "min_samples_leaf": settings.hist_gradient_boosting_min_samples_leaf,
-            "early_stopping": False,
-            "random_state": config.random_seed,
-        }
+        regressor, classifier, preset = build_estimators(family, config)
+        timings: dict[str, float] = {}
         with threadpool_limits(limits=config.runtime.worker_threads):
-            regressor = HistGradientBoostingRegressor(**common).fit(X_train, train[LOG_TARGET_COLUMN])
-            classifier = HistGradientBoostingClassifier(**common).fit(X_train, train[CLASS_COLUMN])
+            with warnings.catch_warnings(record=True) as captured:
+                warnings.simplefilter("always")
+                stage = time.monotonic()
+                regressor.fit(X_train, train[LOG_TARGET_COLUMN])
+                timings["regression_fit_seconds"] = time.monotonic() - stage
+                stage = time.monotonic()
+                classifier.fit(X_train, train[CLASS_COLUMN])
+                timings["classification_fit_seconds"] = time.monotonic() - stage
+            warning_messages = [str(item.message) for item in captured]
+            stage = time.monotonic()
             calibrator = CalibratedClassifierCV(FrozenEstimator(classifier), method="sigmoid").fit(
                 X_calibration, calibration[CLASS_COLUMN]
             )
+            timings["calibration_fit_seconds"] = time.monotonic() - stage
+        stage = time.monotonic()
         regression_prediction = regressor.predict(X_test)
         raw_probability = classifier.predict_proba(X_test)
         calibrated_probability = calibrator.predict_proba(X_test)
+        timings["evaluation_seconds"] = time.monotonic() - stage
+        if not np.isfinite(regression_prediction).all() or not np.isfinite(raw_probability).all() or not np.isfinite(calibrated_probability).all():
+            raise TrainingContractError("Model produced nonfinite predictions.")
         if not np.allclose(calibrated_probability.sum(axis=1), 1.0):
             raise TrainingContractError("Calibrated probabilities do not sum to one.")
         regression_metrics = _metrics(
@@ -331,9 +490,11 @@ def train_checkpoint(checkpoint: Path, config: ProjectConfig, *, split_file: Pat
         pd.DataFrame({"column": predictors}).to_csv(temporary / "feature_columns.csv", index=False)
         frame[["game_id", SPLIT_COLUMN]].drop_duplicates().sort_values("game_id").to_csv(temporary / "split_game_ids.csv", index=False)
         _write_json(temporary / "class_order.json", names)
+        stage = time.monotonic()
         joblib.dump(regressor, temporary / "regression_model.joblib")
         joblib.dump(classifier, temporary / "classification_raw_model.joblib")
         joblib.dump(calibrator, temporary / "classification_calibrated_model.joblib")
+        timings["serialization_seconds"] = time.monotonic() - stage
         _write_json(temporary / "regression_metrics.json", regression_metrics)
         _write_json(temporary / "classification_metrics.json", {"raw": raw_metrics, "calibrated": calibrated_metrics})
         raw_band_metrics.assign(probability_type="raw").to_csv(temporary / "classification_band_metrics.csv", index=False)
@@ -351,10 +512,16 @@ def train_checkpoint(checkpoint: Path, config: ProjectConfig, *, split_file: Pat
         checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
         metadata = {
             "run_version": RUN_VERSION, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "model_family": config.model.family, "checkpoint": {"path": str(checkpoint), "sha256": sha256_file(checkpoint / checkpoint_metadata["checkpoint_file"]), "extraction_fingerprint": checkpoint_metadata["extraction_fingerprint"]},
+            "model_family": family, "checkpoint": {"path": str(checkpoint), "sha256": sha256_file(checkpoint / checkpoint_metadata["checkpoint_file"]), "extraction_fingerprint": checkpoint_metadata["extraction_fingerprint"]},
             "feature_count": len(predictors), "class_order": names, "target": {"regression_cpl_cap_pawns": config.targets.regression_cpl_cap_pawns, "bands": [asdict(band) for band in config.targets.bands]},
             "split": asdict(config.split), "runtime": {"worker_threads": config.runtime.worker_threads, "device": config.runtime.device},
-            "hist_gradient_boosting": common, "tuning_enabled": False, "sklearn_version": sklearn.__version__, "python": platform.python_version(), "split_counts": split_counts,
+            "preset": preset, "regression_parameters": _resolved_parameters(regressor),
+            "classification_parameters": _resolved_parameters(classifier), "tuning_enabled": False,
+            "sklearn_version": sklearn.__version__, "python": platform.python_version(), "split_counts": split_counts,
+            "timings": timings, "warnings": warning_messages,
+            "peak_process_working_set_bytes": _peak_memory_bytes(),
+            "feature_row_prediction_latency": _latency_ms(regressor, calibrator, X_test.iloc[[0]]),
+            "model_size_bytes": {name: (temporary / name).stat().st_size for name in ("regression_model.joblib", "classification_raw_model.joblib", "classification_calibrated_model.joblib")},
             "elapsed_seconds": time.monotonic() - started,
         }
         _write_json(temporary / "training_config.json", metadata)
@@ -364,7 +531,83 @@ def train_checkpoint(checkpoint: Path, config: ProjectConfig, *, split_file: Pat
         temporary.replace(final)
     except Exception as exc:
         _write_json(temporary / "completion.json", {"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
-        failed = root / f"{stamp}__hist_gradient_boosting_failed"
+        failed = root / f"{stamp}__{family_slug}_failed"
         temporary.replace(failed)
         raise
     return final
+
+
+def benchmark_baselines(
+    checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None,
+    families: tuple[str, ...] = MODEL_FAMILIES, time_budget_minutes: float = 15.0,
+) -> tuple[Path, bool]:
+    """Run sequential fixed baselines and write a descriptive, reproducible comparison."""
+    if time_budget_minutes <= 0:
+        raise TrainingContractError("time budget must be positive.")
+    selected = tuple(dict.fromkeys(families))
+    unknown = sorted(set(selected) - set(MODEL_FAMILIES))
+    if not selected or unknown:
+        raise TrainingContractError("Baseline models must be nonempty supported family names.")
+    # Validate compatibility before producing any suite artifact.
+    try:
+        frame = load_checkpoint(checkpoint.resolve(), config)
+    except CheckpointCompatibilityError as exc:
+        raise TrainingContractError(str(exc)) from exc
+    _load_predictors(checkpoint.resolve(), frame)
+    assigned = assign_splits(_target_frame(frame, config), config, split_file)
+    _require_classes(assigned, config)
+    root = config.paths.results_dir / "comparisons"
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
+    suite = root / f"{stamp}__cpu_baselines"
+    suite.mkdir()
+    started = time.monotonic()
+    deadline = started + time_budget_minutes * 60
+    records: list[dict[str, Any]] = []
+    band_records: list[dict[str, Any]] = []
+    completed: list[str] = []
+    status = "complete"
+    for family in selected:
+        if time.monotonic() >= deadline:
+            records.append({"model_family": family, "status": "unstarted", "reason": "suite time budget exhausted"})
+            status = "incomplete"
+            continue
+        try:
+            run = train_checkpoint(checkpoint, config, split_file=split_file, model_family=family)
+            metadata = json.loads((run / "training_config.json").read_text(encoding="utf-8"))
+            classification = json.loads((run / "classification_metrics.json").read_text(encoding="utf-8"))
+            regression = json.loads((run / "regression_metrics.json").read_text(encoding="utf-8"))
+            record = {
+                "model_family": family, "status": "complete", "model_run": str(run),
+                "elapsed_seconds": metadata["elapsed_seconds"], **regression,
+                "raw_log_loss": classification["raw"]["log_loss"],
+                "calibrated_log_loss": classification["calibrated"]["log_loss"],
+                "calibrated_accuracy": classification["calibrated"]["accuracy"],
+                "calibrated_macro_f1": classification["calibrated"]["macro_f1"],
+                "model_size_bytes": sum(metadata["model_size_bytes"].values()),
+                "prediction_median_ms": metadata["feature_row_prediction_latency"]["classification_median_ms"],
+                "prediction_p95_ms": metadata["feature_row_prediction_latency"]["classification_p95_ms"],
+            }
+            records.append(record)
+            bands = pd.read_csv(run / "classification_band_metrics_calibrated.csv")
+            band_records.extend(bands.assign(model_family=family).to_dict("records"))
+            completed.append(family)
+        except Exception as exc:  # noqa: BLE001 - third-party baseline errors must remain reviewable.
+            records.append({"model_family": family, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+            status = "incomplete"
+    comparison = pd.DataFrame(records)
+    comparison.to_csv(suite / "baseline_comparison.csv", index=False)
+    pd.DataFrame(band_records).to_csv(suite / "baseline_band_comparison.csv", index=False)
+    lines = ["# CPU baseline comparison", "", "Descriptive smoke evidence only; it does not select a winning model.", "", _markdown_table(comparison)]
+    (suite / "baseline_comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    disk = shutil.disk_usage(config.paths.project_root)
+    _write_json(suite / "suite_metadata.json", {
+        "status": status, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "checkpoint": str(checkpoint.resolve()), "split_file": str(split_file.resolve()) if split_file else None,
+        "families": list(selected), "completed_families": completed, "time_budget_minutes": time_budget_minutes,
+        "elapsed_seconds": time.monotonic() - started,
+        "environment": {"cpu_count": __import__("os").cpu_count(), "free_storage_bytes": disk.free,
+                        "worker_threads": config.runtime.worker_threads, "device": config.runtime.device,
+                        "python": platform.python_version()},
+    })
+    return suite, status == "complete"

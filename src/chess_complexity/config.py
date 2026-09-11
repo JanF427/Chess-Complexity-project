@@ -280,8 +280,14 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         )
     if config.targets.regression_cpl_cap_pawns <= 0:
         raise ConfigError("targets.regression_cpl_cap_pawns must be positive.")
-    if config.model.family != "hist-gradient-boosting":
-        raise ConfigError("M1-T03 supports only model.family = 'hist-gradient-boosting'.")
+    supported_families = {
+        "dummy", "linear", "hist-gradient-boosting", "extra-trees", "random-forest",
+        "lightgbm", "catboost", "xgboost",
+    }
+    if config.model.family not in supported_families:
+        raise ConfigError(
+            "model.family must be one of: " + ", ".join(sorted(supported_families)) + "."
+        )
     if config.model.calibration_method != "sigmoid":
         raise ConfigError("M1-T03 supports only model.calibration_method = 'sigmoid'.")
     if config.model.tuning_enabled:

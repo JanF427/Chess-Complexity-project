@@ -9,7 +9,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T01 Environment | Done | — |
 | M1-T02 Data/checkpoint pipeline | Done | M1-T01 |
 | M1-T03 Leakage-safe training | Implemented — pending human review | M1-T02 |
-| M1-T04 CPU model baselines | Not started | M1-T03 |
+| M1-T04 CPU model baselines (T-04a) | Implemented — pending human review | M1-T03 |
 | M1-T04b Classification strategy comparison | Not started | M1-T04 |
 | M1-T05 FLAML search | Not started | M1-T04b |
 | M1-T06 CPU runtime optimization | Not started | M1-T05 |
@@ -48,8 +48,10 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Goal:** Compare simple and tree-based model families before AutoML, using multiclass classification as the initial baseline.
 - **Input:** Fixed checkpoint, fixed game splits, common model interface.
 - **Output:** Dummy, linear, HistGradientBoosting, Extra Trees, Random Forest, LightGBM, CatBoost, and optional XGBoost results.
-- **Definition of Done:** Each model records held-out metrics, calibration quality, training time, peak memory, model size, and FEN latency.
-- **Status:** Not started.
+- **Definition of Done:** Each model records held-out metrics, calibration quality, training time, peak memory, model size, and feature-row prediction latency. End-to-end FEN latency remains T-08 work.
+- **Status:** Implemented — pending human review. The 240-game smoke suite is
+  bounded engineering evidence only; a representative-scale comparison remains
+  a separately approved follow-up.
 - **Dependencies and approvals:** Depends on M1-T03; long runs require approval.
 
 ### M1-T04b — Compare Multiclass and One-vs-Rest Classification

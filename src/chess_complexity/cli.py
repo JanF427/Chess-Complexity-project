@@ -13,7 +13,12 @@ from chess_complexity.checkpoints import (
     load_checkpoint,
 )
 from chess_complexity.config import ConfigError, load_config, validate_config
-from chess_complexity.modeling.training import TrainingContractError, train_checkpoint
+from chess_complexity.modeling.training import (
+    MODEL_FAMILIES,
+    TrainingContractError,
+    benchmark_baselines,
+    train_checkpoint,
+)
 
 PLANNED_COMMANDS = {
     "search-fens": "Phase 8: high-risk position search",
@@ -63,8 +68,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train_parser = subparsers.add_parser("train", help="Train leakage-safe models from a checkpoint.")
     train_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact compatible feature checkpoint directory.")
-    train_parser.add_argument("--model", choices=("hist-gradient-boosting",), default="hist-gradient-boosting")
+    train_parser.add_argument("--model", choices=MODEL_FAMILIES, help="Override configured baseline family.")
     train_parser.add_argument("--split-game-ids", type=Path, help="Existing compatible game split CSV.")
+    benchmark_parser = subparsers.add_parser("benchmark-baselines", help="Compare fixed CPU baseline model families.")
+    benchmark_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact compatible feature checkpoint directory.")
+    benchmark_parser.add_argument("--split-game-ids", type=Path, help="Existing compatible game split CSV.")
+    benchmark_parser.add_argument("--models", choices=MODEL_FAMILIES, nargs="+", default=list(MODEL_FAMILIES))
+    benchmark_parser.add_argument("--time-budget-minutes", type=float, required=True)
     subparsers.add_parser(
         "search-fens", help="Reserved for high-risk FEN search."
     )
@@ -83,7 +93,8 @@ def _print_workflow_status() -> None:
     print("  validate-config  validate typed TOML and structural invariants")
     print("  init-results     create canonical generated-output directories")
     print("  extract-features create or reload a validated feature checkpoint")
-    print("  train            fit, calibrate, evaluate, and save HistGradientBoosting models")
+    print("  train            fit, calibrate, evaluate, and save one baseline model")
+    print("  benchmark-baselines compare fixed CPU model families on one checkpoint and split")
     print("Planned:")
     for command, phase in PLANNED_COMMANDS.items():
         print(f"  {command:<17}{phase}")
@@ -127,13 +138,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Created feature checkpoint: {directory}")
             return 0
         if args.command == "train":
-            if args.model != config.model.family:
-                raise ConfigError(
-                    f"--model {args.model!r} does not match configured model.family {config.model.family!r}."
-                )
-            directory = train_checkpoint(args.checkpoint, config, split_file=args.split_game_ids)
+            directory = train_checkpoint(args.checkpoint, config, split_file=args.split_game_ids, model_family=args.model)
             print(f"Completed model run: {directory}")
             return 0
+        if args.command == "benchmark-baselines":
+            directory, complete = benchmark_baselines(
+                args.checkpoint, config, split_file=args.split_game_ids,
+                families=tuple(args.models), time_budget_minutes=args.time_budget_minutes,
+            )
+            print(f"Baseline comparison: {directory}")
+            return 0 if complete else 1
     except (ConfigError, CheckpointCompatibilityError, TrainingContractError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
