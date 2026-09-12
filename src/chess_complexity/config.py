@@ -309,8 +309,10 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         raise ConfigError("model.classification_strategy must be 'multiclass' or 'one-vs-rest'.")
     if config.model.calibration_method != "sigmoid":
         raise ConfigError("M1-T03 supports only model.calibration_method = 'sigmoid'.")
-    if config.model.tuning_enabled:
-        raise ConfigError("Hyperparameter tuning is not implemented until M1-T05.")
+    if config.model.tuning_enabled and (
+        config.model.family != "lightgbm" or config.model.classification_strategy != "multiclass"
+    ):
+        raise ConfigError("M1-T05 tuning supports only LightGBM multiclass classification.")
     if min(
         config.model.hist_gradient_boosting_max_iter,
         config.model.hist_gradient_boosting_max_leaf_nodes,

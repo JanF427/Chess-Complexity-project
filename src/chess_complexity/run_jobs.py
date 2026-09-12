@@ -171,8 +171,10 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         benchmark_baselines,
         benchmark_classification_strategies,
     )
+    from chess_complexity.modeling.tuning import tune_lightgbm
 
-    _validate_strategy_inputs(launch["mode"], launch.get("checkpoint"), launch.get("outer_split_file"))
+    _validate_strategy_inputs(launch["mode"], launch.get("checkpoint"), launch.get("outer_split_file"),
+                              launch.get("inner_split_file"))
     config = load_config(directory / "config.toml", project_root=Path(launch["project_root"]))
     validate_config(config, require_data=True)
     if config.runtime.device != "cpu":
@@ -208,6 +210,15 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         )
         state.update({"phase": "classification_strategy_benchmark_finished", "comparison": str(comparison)})
         return complete
+    if launch["mode"] == "automl":
+        state.update({"phase": "automl_start"})
+        comparison, complete = tune_lightgbm(
+            Path(checkpoint), config, outer_split_file=Path(launch["outer_split_file"]),
+            inner_split_file=Path(launch["inner_split_file"]), time_budget_minutes=launch["benchmark_minutes"],
+            progress=state.update,
+        )
+        state.update({"phase": "automl_finished", "comparison": str(comparison)})
+        return complete
     state.update({"phase": "benchmark_start"})
     comparison, complete = benchmark_baselines(
         Path(checkpoint), config, time_budget_minutes=launch["benchmark_minutes"],
@@ -240,18 +251,21 @@ def run(directory: Path) -> int:
         return 1
 
 
-def _validate_strategy_inputs(mode: str, checkpoint: Any, outer_split_file: Any) -> None:
-    if mode == "classification-strategy-benchmark":
+def _validate_strategy_inputs(mode: str, checkpoint: Any, outer_split_file: Any, inner_split_file: Any = None) -> None:
+    if mode in {"classification-strategy-benchmark", "automl"}:
         if checkpoint is None or outer_split_file is None:
-            raise ValueError("Classification strategy benchmark requires an exact checkpoint and outer split file.")
+            raise ValueError("This benchmark requires an exact checkpoint and outer split file.")
         if not Path(checkpoint).is_dir() or not Path(outer_split_file).is_file():
-            raise ValueError("Classification strategy checkpoint directory or outer split file does not exist.")
+            raise ValueError("Benchmark checkpoint directory or outer split file does not exist.")
+    if mode == "automl" and (inner_split_file is None or not Path(inner_split_file).is_file()):
+        raise ValueError("AutoML requires the saved T-04b inner split file.")
 
 
 def start(config_file: Path, *, workers: int, minutes: float, mode: str,
           checkpoint: Path | None = None, outer_split_file: Path | None = None,
+          inner_split_file: Path | None = None,
           project_root: Path | None = None) -> Path:
-    _validate_strategy_inputs(mode, checkpoint, outer_split_file)
+    _validate_strategy_inputs(mode, checkpoint, outer_split_file, inner_split_file)
     root = (project_root or find_project_root()).resolve()
     config = load_config(config_file, project_root=root)
     validate_config(config, require_data=True)
@@ -271,6 +285,7 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
         "extraction_workers": workers, "benchmark_minutes": minutes, "mode": mode,
         "checkpoint": str(checkpoint.resolve()) if checkpoint else None,
         "outer_split_file": str(outer_split_file.resolve()) if outer_split_file else None,
+        "inner_split_file": str(inner_split_file.resolve()) if inner_split_file else None,
         "lock_file": str(lock_file), "command": command,
     })
     kwargs: dict[str, Any] = {"cwd": root, "stdin": subprocess.DEVNULL, "close_fds": True}
@@ -305,18 +320,20 @@ def main() -> int:
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
     launch_parser.add_argument(
-        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark"),
+        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl"),
         default="extract-benchmark",
     )
     launch_parser.add_argument("--checkpoint", type=Path)
     launch_parser.add_argument("--outer-split-game-ids", type=Path)
+    launch_parser.add_argument("--inner-split-game-ids", type=Path)
     worker_parser = commands.add_parser("run")
     worker_parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.action == "run":
         return run(args.directory)
     start(args.config, workers=args.extraction_workers, minutes=args.benchmark_minutes,
-          mode=args.mode, checkpoint=args.checkpoint, outer_split_file=args.outer_split_game_ids)
+          mode=args.mode, checkpoint=args.checkpoint, outer_split_file=args.outer_split_game_ids,
+          inner_split_file=args.inner_split_game_ids)
     return 0
 
 

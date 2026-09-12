@@ -11,7 +11,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T03 Leakage-safe training | Implemented — pending human review | M1-T02 |
 | M1-T04 CPU model baselines (T-04a) | Implemented — representative run complete, pending human review | M1-T03 |
 | M1-T04b Classification strategy comparison | Implemented — representative run complete, pending human review | M1-T04 |
-| M1-T05 FLAML search | Not started | M1-T04b |
+| M1-T05 FLAML search | Implemented — pending representative run | M1-T04b |
 | M1-T06 CPU runtime optimization | Not started | M1-T05 |
 | M1-T07 SHAP explainability | Not started | M1-T05 |
 | M1-T08 Single-FEN scoring | Not started | M1-T06 |
@@ -76,7 +76,7 @@ uses only an inner split of the outer training games.
 - **Input:** Family–strategy combinations retained by M1-T04b, training games only, group-aware folds, fixed checkpoint, approved time budget.
 - **Output:** FLAML leaderboard, selected configurations, runtime records, reproducible saved models.
 - **Definition of Done:** No game crosses folds; calibration games are reserved; test games remain untouched until final evaluation.
-- **Status:** Not started.
+- **Status:** Implemented — pending representative run and human review.
 - **Dependencies and approvals:** Depends on M1-T04b; search scope/time budget require approval.
 
 ### M1-T06 — Optimize CPU Runtime

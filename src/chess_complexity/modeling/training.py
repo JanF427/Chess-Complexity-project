@@ -97,7 +97,10 @@ def _pipeline(estimator: Any, *, scale: bool = False) -> Pipeline:
     return Pipeline(steps)
 
 
-def build_estimators(family: str, config: ProjectConfig) -> tuple[Any, Any, dict[str, Any]]:
+def build_estimators(
+    family: str, config: ProjectConfig, *, regression_parameters: dict[str, Any] | None = None,
+    classification_parameters: dict[str, Any] | None = None,
+) -> tuple[Any, Any, dict[str, Any]]:
     """Construct fixed CPU baseline estimators without hidden validation splits."""
     if family not in MODEL_FAMILIES:
         raise TrainingContractError(f"Unsupported baseline model family: {family}")
@@ -131,8 +134,16 @@ def build_estimators(family: str, config: ProjectConfig) -> tuple[Any, Any, dict
             from lightgbm import LGBMClassifier, LGBMRegressor
         except ImportError as exc:
             raise TrainingContractError("lightgbm is unavailable; install the cpu extra.") from exc
-        common = {"n_estimators": 100, "learning_rate": 0.1, "num_leaves": 31, "random_state": seed, "n_jobs": workers, "verbosity": -1}
-        return LGBMRegressor(objective="regression", **common), LGBMClassifier(objective="multiclass", **common), common
+        common = {"n_estimators": 100, "learning_rate": 0.1, "num_leaves": 31,
+                  "random_state": seed, "n_jobs": workers, "verbosity": -1}
+        regression = {**common, **(regression_parameters or {})}
+        classification = {**common, **(classification_parameters or {})}
+        forbidden = {"objective", "random_state", "n_jobs", "verbosity"}
+        if forbidden.intersection(regression_parameters or {}) or forbidden.intersection(classification_parameters or {}):
+            raise TrainingContractError("LightGBM tuning parameters cannot override objective or runtime controls.")
+        return (LGBMRegressor(objective="regression", **regression),
+                LGBMClassifier(objective="multiclass", **classification),
+                {"regression": regression, "classification": classification})
     if family == "catboost":
         try:
             from catboost import CatBoostClassifier, CatBoostRegressor
@@ -714,6 +725,9 @@ def train_checkpoint(
     model_family: str | None = None, classification_strategy: str | None = None,
     _prepared: PreparedTraining | None = None,
     progress: ProgressCallback | None = None,
+    regression_parameters: dict[str, Any] | None = None,
+    classification_parameters: dict[str, Any] | None = None,
+    tuning_metadata: dict[str, Any] | None = None,
 ) -> Path:
     started = time.monotonic()
     prepared = _prepared or prepare_training(checkpoint.resolve(), config, split_file)
@@ -721,6 +735,7 @@ def train_checkpoint(
         warnings.simplefilter("always")
         return _train_prepared(
             checkpoint, config, prepared, model_family, classification_strategy, started, captured, progress,
+            regression_parameters, classification_parameters, tuning_metadata,
         )
 
 
@@ -728,6 +743,9 @@ def _train_prepared(
     checkpoint: Path, config: ProjectConfig, prepared: PreparedTraining,
     model_family: str | None, classification_strategy: str | None, started: float, all_warnings: list,
     progress: ProgressCallback | None = None,
+    regression_parameters: dict[str, Any] | None = None,
+    classification_parameters: dict[str, Any] | None = None,
+    tuning_metadata: dict[str, Any] | None = None,
 ) -> Path:
     """Train and atomically save one run from previously validated data."""
     checkpoint = checkpoint.resolve()
@@ -756,7 +774,10 @@ def _train_prepared(
         calibration = frame.loc[frame[SPLIT_COLUMN] == "calibration"]
         test = frame.loc[frame[SPLIT_COLUMN] == "test"]
         X_train, X_calibration, X_test = train[predictors], calibration[predictors], test[predictors]
-        regressor, classifier, preset = build_estimators(family, config)
+        regressor, classifier, preset = build_estimators(
+            family, config, regression_parameters=regression_parameters,
+            classification_parameters=classification_parameters,
+        )
         if strategy == "one-vs-rest":
             classifier = OneVsRestLightGBM(config, classes=len(names))
             preset = {**preset, "classification_strategy": strategy, "binary_objective": "binary"}
@@ -872,14 +893,22 @@ def _train_prepared(
                 {"train_games": split_counts["train"]["games"],
                  "calibration_games": split_counts["calibration"]["games"],
                  "test_games": split_counts["test"]["games"],
-                 "random_seed": prepared.identities["strategy_screening"]["inner_seed"]}
-                if prepared.identities.get("strategy_screening") else asdict(config.split)
+                 "random_seed": (
+                     prepared.identities["strategy_screening"]["inner_seed"]
+                     if prepared.identities.get("strategy_screening")
+                     else prepared.identities["t05"]["fold_seed"]
+                 )}
+                if prepared.identities.get("strategy_screening") or prepared.identities.get("t05") else asdict(config.split)
             ),
-            "evaluation_partition": "inner_validation" if prepared.identities.get("strategy_screening") else "outer_test",
+            "evaluation_partition": (
+                "inner_validation" if prepared.identities.get("strategy_screening") or prepared.identities.get("t05")
+                else "outer_test"
+            ),
             "strategy_screening": prepared.identities.get("strategy_screening"),
             "runtime": {"worker_threads": config.runtime.worker_threads, "device": config.runtime.device},
             "preset": preset, "regression_parameters": _resolved_parameters(regressor),
-            "classification_parameters": _resolved_parameters(classifier), "tuning_enabled": False,
+            "classification_parameters": _resolved_parameters(classifier),
+            "tuning_enabled": tuning_metadata is not None, "tuning": tuning_metadata,
             "sklearn_version": sklearn.__version__, "python": platform.python_version(), "split_counts": split_counts,
             "library_versions": {name: version(name) for name in libraries},
             "timings": timings,

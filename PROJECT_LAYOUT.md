@@ -24,6 +24,9 @@ commands for later phases are:
 - `search-fens`
 - `predict-fen`
 
+`train --automl flaml` performs the T-05 bounded LightGBM tuning workflow. It
+requires exact outer and inner saved split files and never extracts features.
+
 Until implemented, reserved commands exit with a clear message and do not create
 analysis artifacts.
 

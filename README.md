@@ -148,6 +148,16 @@ split CSVs denotes inner validation for these runs). New reload checks cover
 raw and calibrated probabilities, including independent one-vs-rest scores.
 Older artifacts remain readable and are not rewritten by these checks.
 
+## T-05 LightGBM tuning
+
+T-05 searches LightGBM regression and multiclass classification parameters with
+three game-disjoint folds inside the saved inner training partition. It does not
+use the inner calibration/validation or outer calibration/test games for search.
+
+```powershell
+.venv/Scripts/python.exe -m chess_complexity --config configs/m1_t05_lightgbm_tuning.toml train --checkpoint "results/new results/model_runs/20260912_113554Z__feature_checkpoint" --automl flaml --time-budget-minutes 60 --outer-split-game-ids "results/new results/comparisons/20260912_113907Z_3ffec3aa__cpu_baselines/split_game_ids.csv" --inner-split-game-ids "results/new results/comparisons/20260912_131045Z_9c05c9d6__lightgbm_classification_strategies/inner_split_game_ids.csv"
+```
+
 ## Tests
 
 Run the project checks in the locked CPU environment:

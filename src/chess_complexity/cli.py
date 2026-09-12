@@ -21,6 +21,7 @@ from chess_complexity.modeling.training import (
     benchmark_classification_strategies,
     train_checkpoint,
 )
+from chess_complexity.modeling.tuning import tune_lightgbm
 
 PLANNED_COMMANDS = {
     "search-fens": "Phase 8: high-risk position search",
@@ -76,6 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override configured multiclass or one-vs-rest classification strategy.",
     )
     train_parser.add_argument("--split-game-ids", type=Path, help="Existing compatible game split CSV.")
+    train_parser.add_argument("--automl", choices=("flaml",), help="Run the supported FLAML T-05 search instead of fixed training.")
+    train_parser.add_argument("--time-budget-minutes", type=float, help="Total FLAML search budget in minutes.")
+    train_parser.add_argument("--outer-split-game-ids", type=Path, help="Saved T-04a outer split required by FLAML.")
+    train_parser.add_argument("--inner-split-game-ids", type=Path, help="Saved T-04b inner split required by FLAML.")
     benchmark_parser = subparsers.add_parser("benchmark-baselines", help="Compare fixed CPU baseline model families.")
     benchmark_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact compatible feature checkpoint directory.")
     benchmark_parser.add_argument("--split-game-ids", type=Path, help="Existing compatible game split CSV.")
@@ -110,6 +115,7 @@ def _print_workflow_status() -> None:
     print("  train            fit, calibrate, evaluate, and save one baseline model")
     print("  benchmark-baselines compare fixed CPU model families on one checkpoint and split")
     print("  benchmark-classification-strategies compare LightGBM multiclass and one-vs-rest")
+    print("  train --automl flaml tune LightGBM regression and multiclass classification")
     print("Planned:")
     for command, phase in PLANNED_COMMANDS.items():
         print(f"  {command:<17}{phase}")
@@ -153,6 +159,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Created feature checkpoint: {directory}")
             return 0
         if args.command == "train":
+            if args.automl is not None:
+                if args.model is not None or args.classification_strategy is not None or args.split_game_ids is not None:
+                    raise ConfigError("FLAML tuning cannot be combined with fixed-model train overrides.")
+                if args.time_budget_minutes is None or args.outer_split_game_ids is None or args.inner_split_game_ids is None:
+                    raise ConfigError("FLAML tuning requires --time-budget-minutes, --outer-split-game-ids, and --inner-split-game-ids.")
+                directory, complete = tune_lightgbm(
+                    args.checkpoint, config, outer_split_file=args.outer_split_game_ids,
+                    inner_split_file=args.inner_split_game_ids, time_budget_minutes=args.time_budget_minutes,
+                )
+                print(f"LightGBM tuning comparison: {directory}")
+                return 0 if complete else 1
+            if args.time_budget_minutes is not None or args.outer_split_game_ids is not None or args.inner_split_game_ids is not None:
+                raise ConfigError("Tuning-only train options require --automl flaml.")
             directory = train_checkpoint(
                 args.checkpoint, config, split_file=args.split_game_ids, model_family=args.model,
                 classification_strategy=args.classification_strategy,
