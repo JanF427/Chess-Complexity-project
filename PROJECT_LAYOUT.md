@@ -5,6 +5,8 @@ This folder is organized into the following working areas:
 - `src/chess_complexity/`: active Python package.
 - `configs/`: versioned experiment and runtime configuration.
 - `tests/`: active automated tests.
+- `src/chess_complexity/maia/`: frozen upstream adapter, immutable feature
+  extensions, fixed-parameter paired experiments, and Maia inference contracts.
 - `legacy model/`: previous Python source, tests, and archived snapshots; reference only unless a legacy edit is explicitly requested.
 - `data/`: raw CSV datasets.
 - `results/new results/`: active trained models, metrics, FEN-search outputs, and logs.
@@ -23,6 +25,12 @@ commands are:
 
 - `search-fens`
 - `predict-fen`
+
+`extract-maia-features` augments a saved checkpoint into a separate resumable
+sidecar; `benchmark-maia` compares its 345 features with the original 318 using
+saved LightGBM parameters and inner partitions. `run_jobs --mode maia-pilot`
+supervises the combined 200/20/20-game pilot with a maximum 30-minute deadline.
+See `docs/maia-experiment.md`. These commands do not run a tuning search.
 
 `train --automl flaml` performs the T-05 bounded LightGBM tuning workflow. It
 requires exact outer and inner saved split files and never extracts features.

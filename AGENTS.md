@@ -10,6 +10,14 @@
 
 ## Working Principles
 
+- Record the upstream code revision, weight revision and checksum for every Maia dependency.
+- Document any Maia code or weight modification, including its description and date. Mark
+  modified upstream source files with prominent change descriptions and dates; keep a
+  modification log for weights. An adapter using unmodified upstream files should say so.
+- Review and update applicable license notices and obligations when Maia integration or
+  upstream material changes. Preserve third-party copyright and license terms; this does
+  not authorize relicensing third-party material.
+
 - Prefer the smallest sufficient solution and make only task-scoped changes.
 - Preserve unrelated user work.
 - Keep games disjoint across train, calibration, and test splits.

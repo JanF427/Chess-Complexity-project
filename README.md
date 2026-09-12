@@ -3,6 +3,15 @@
 Active Python codebase for studying how chess-position complexity relates to
 centipawn loss (CPL) and move-error risk.
 
+Original project code is licensed under **AGPL-3.0-only**; see [LICENSE](LICENSE)
+and [third-party notices](THIRD_PARTY_NOTICES.md). Third-party terms are preserved.
+
+The optional frozen **Maia-3 5M + Elo/time** experiment adds 27 cached features to
+the existing 318-feature checkpoint. It provides `extract-maia-features`,
+`benchmark-maia`, and saved-model inference with explicit history padding.
+See [the experiment guide](docs/maia-experiment.md) for installation, provenance,
+the bounded pilot, resumption, and fixed-parameter comparisons.
+
 The active implementation lives under `src/chess_complexity/`. The previous
 implementation under `legacy model/` is comparison evidence and must not be
 modified as part of active development.

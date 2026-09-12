@@ -134,6 +134,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--clock-seconds", type=float, help="Optional side-to-move clock value."
     )
     predict_parser.add_argument("--time-control", help="Clock time control, for example 180+2.")
+    predict_parser.add_argument("--mover-rating", type=float)
+    predict_parser.add_argument("--opponent-rating", type=float)
+    predict_parser.add_argument("--preceding-fens", nargs="*", help="Oldest first, ending before current FEN.")
+    predict_parser.add_argument("--allow-history-padding", action="store_true")
+    predict_parser.add_argument("--maia-weights", type=Path, help="Relocated pinned Maia weights.")
+    search_parser.add_argument("--feature-extension", type=Path)
+    for command in ("extract-maia-features", "benchmark-maia"):
+        sub = subparsers.add_parser(command)
+        sub.add_argument("--checkpoint", type=Path, required=True)
+        sub.add_argument("--feature-extension", type=Path, required=True)
+        sub.add_argument("--time-budget-minutes", type=float, required=True)
+        if command == "extract-maia-features":
+            sub.add_argument("--baseline-run", type=Path, required=True)
+            sub.add_argument("--outer-split-game-ids", type=Path, required=True)
+            sub.add_argument("--maia-weights", type=Path, required=True)
+            sub.add_argument("--full", action="store_true", help="All saved inner games; default is pilot games.")
+            sub.add_argument("--batch-size", type=int, default=128)
+        else:
+            sub.add_argument("--output", type=Path, required=True)
+            sub.add_argument("--bootstrap-repeats", type=int, default=500)
     predict_parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -148,6 +168,8 @@ def _print_workflow_status() -> None:
     print("  benchmark-classification-strategies compare LightGBM multiclass and one-vs-rest")
     print("  train --automl flaml tune LightGBM regression and multiclass classification")
     print("  benchmark-tuning-methods compare corrected FLAML CFO and random search")
+    print("  extract-maia-features create or resume a frozen Maia feature extension")
+    print("  benchmark-maia compare saved LightGBM parameters with cached Maia/context features")
     print("  explain-models   create global and local TreeSHAP reports for comparable LightGBM runs")
     print("  predict-fen       score a supplied position with a saved model")
     print("  search-fens       rank checkpoint positions by move-error probability")
@@ -162,6 +184,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         # Single-position inference uses only the selected run's saved configuration.
         config = None if args.command == "predict-fen" else load_config(Path(args.config))
+        if args.command in {"extract-maia-features", "benchmark-maia"}:
+            from chess_complexity.maia.experiment import supervised
+            options = {"config": config, "checkpoint": args.checkpoint,
+                       "extension": args.feature_extension}
+            mode = "extract" if args.command == "extract-maia-features" else "benchmark"
+            if mode == "extract":
+                options.update(baseline=args.baseline_run, outer_split=args.outer_split_game_ids,
+                               weights=args.maia_weights, pilot=not args.full, batch_size=args.batch_size)
+            else:
+                options.update(output=args.output, bootstrap_repeats=args.bootstrap_repeats)
+            import json
+
+            from chess_complexity.run_jobs import run_lock
+            with run_lock(config.paths.logs_dir / "supervised_run.lock"):
+                complete = supervised(mode, options, args.time_budget_minutes,
+                                      progress=lambda event: print(json.dumps(event), flush=True))
+            return 0 if complete else 1
         if args.command == "validate-config":
             validate_config(config, require_data=args.require_data)
             print(f"Configuration valid: {config.source_file}")
@@ -246,6 +285,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = predict_fen(
                 args.model_run, args.fen, checkpoint_override=args.checkpoint,
                 clock_seconds=args.clock_seconds, time_control=args.time_control,
+                mover_rating=args.mover_rating, opponent_rating=args.opponent_rating,
+                preceding_fens=args.preceding_fens, allow_history_padding=args.allow_history_padding,
+                maia_weights=args.maia_weights,
             )
             if args.format == "json":
                 import json
@@ -264,18 +306,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                           f"(CPL pawns {cpl_range}; "
                           f"threshold {band['decision_threshold']:.0%}; flagged={band['flagged']})")
                 print(f"Elapsed: {result['elapsed_ms']:.1f} ms")
+                if result.get("maia_context"):
+                    context = result["maia_context"]
+                    print(f"Maia history: {context['preceding_positions_supplied']} preceding positions, "
+                          f"{context['padded_positions']} padded.")
+                    if context["missing_clock_features"]:
+                        print("Missing clock features: " + ", ".join(context["missing_clock_features"]))
                 print(f"Warning: {result['warning']}")
             return 0
         if args.command == "search-fens":
             directory, summary = search_checkpoint(
                 args.model_run, args.checkpoint, split=args.split, top_n=args.top_n,
                 max_games=args.max_games, output_root=config.paths.fen_search_dir,
+                extension_override=args.feature_extension,
             )
             print(f"FEN search output: {directory}")
             print(f"Searched {summary['searched_positions']} positions from {summary['searched_games']} games.")
             print(f"Evaluation partition: {summary['evaluation_partition']}")
             return 0
-    except (ConfigError, CheckpointCompatibilityError, TrainingContractError, OSError) as exc:
+    except (ConfigError, CheckpointCompatibilityError, TrainingContractError, OSError, ValueError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 

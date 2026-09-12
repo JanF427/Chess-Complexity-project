@@ -187,6 +187,24 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         state.update({"phase": "probe_workers_complete", "worker_results": results})
         time.sleep(12)  # Verify survival across launcher exit and a controller heartbeat.
         return True
+    if launch["mode"] in {"maia-pilot", "maia-benchmark"}:
+        from chess_complexity.maia.experiment import supervised
+        mode = "pilot" if launch["mode"] == "maia-pilot" else "benchmark"
+        extension = (directory / "maia_extension" if mode == "pilot"
+                     else Path(launch["feature_extension"]))
+        options = {
+            "config": config, "checkpoint": Path(launch["checkpoint"]),
+            "extension": extension, "output": directory / "maia_comparison",
+            "pilot": True,
+        }
+        if mode == "pilot":
+            options.update(baseline=Path(launch["baseline_run"]),
+                           outer_split=Path(launch["outer_split_file"]),
+                           weights=Path(launch["maia_weights"]))
+        complete = supervised(mode, options, launch["benchmark_minutes"], progress=state.update)
+        state.update({"phase": "maia_experiment_finished", "extension": str(extension),
+                      "comparison": str(directory / "maia_comparison")})
+        return complete
     checkpoint = launch.get("checkpoint")
     if checkpoint is not None and launch["mode"] == "extract":
         load_checkpoint(Path(checkpoint), config)
@@ -263,7 +281,7 @@ def run(directory: Path) -> int:
 
 def _validate_strategy_inputs(mode: str, checkpoint: Any, outer_split_file: Any, inner_split_file: Any = None,
                               tuning_folds_file: Any = None) -> None:
-    if mode in {"classification-strategy-benchmark", "automl", "tuning-method-benchmark"}:
+    if mode in {"classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot"}:
         if checkpoint is None or outer_split_file is None:
             raise ValueError("This benchmark requires an exact checkpoint and outer split file.")
         if not Path(checkpoint).is_dir() or not Path(outer_split_file).is_file():
@@ -280,6 +298,8 @@ def _validate_strategy_inputs(mode: str, checkpoint: Any, outer_split_file: Any,
 def start(config_file: Path, *, workers: int, minutes: float, mode: str,
           checkpoint: Path | None = None, outer_split_file: Path | None = None,
           inner_split_file: Path | None = None, tuning_folds_file: Path | None = None,
+          baseline_run: Path | None = None, maia_weights: Path | None = None,
+          feature_extension: Path | None = None,
           project_root: Path | None = None) -> Path:
     _validate_strategy_inputs(mode, checkpoint, outer_split_file, inner_split_file, tuning_folds_file)
     root = (project_root or find_project_root()).resolve()
@@ -287,6 +307,12 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
     validate_config(config, require_data=True)
     if workers < 1 or not math.isfinite(minutes) or minutes <= 0:
         raise ValueError("Workers and finite benchmark minutes must be positive.")
+    if mode == "maia-pilot" and (minutes > 30 or baseline_run is None or maia_weights is None
+                                or not baseline_run.is_dir() or not maia_weights.is_file()):
+        raise ValueError("Maia pilot requires a reference run, local weights, and at most 30 minutes.")
+    if mode == "maia-benchmark" and (checkpoint is None or feature_extension is None
+                                     or not checkpoint.is_dir() or not feature_extension.is_dir()):
+        raise ValueError("Maia benchmark requires an exact checkpoint and completed extension.")
     jobs = config.paths.logs_dir / "run_jobs"
     jobs.mkdir(parents=True, exist_ok=True)
     lock_file = root / "results" / "new results" / "logs" / "supervised_run.lock"
@@ -303,6 +329,9 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
         "outer_split_file": str(outer_split_file.resolve()) if outer_split_file else None,
         "inner_split_file": str(inner_split_file.resolve()) if inner_split_file else None,
         "tuning_folds_file": str(tuning_folds_file.resolve()) if tuning_folds_file else None,
+        "baseline_run": str(baseline_run.resolve()) if baseline_run else None,
+        "maia_weights": str(maia_weights.resolve()) if maia_weights else None,
+        "feature_extension": str(feature_extension.resolve()) if feature_extension else None,
         "lock_file": str(lock_file), "command": command,
     })
     kwargs: dict[str, Any] = {"cwd": root, "stdin": subprocess.DEVNULL, "close_fds": True}
@@ -337,13 +366,16 @@ def main() -> int:
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
     launch_parser.add_argument(
-        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark"),
+        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-benchmark"),
         default="extract-benchmark",
     )
     launch_parser.add_argument("--checkpoint", type=Path)
     launch_parser.add_argument("--outer-split-game-ids", type=Path)
     launch_parser.add_argument("--inner-split-game-ids", type=Path)
     launch_parser.add_argument("--tuning-fold-game-ids", type=Path)
+    launch_parser.add_argument("--baseline-run", type=Path)
+    launch_parser.add_argument("--maia-weights", type=Path)
+    launch_parser.add_argument("--feature-extension", type=Path)
     worker_parser = commands.add_parser("run")
     worker_parser.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -351,7 +383,9 @@ def main() -> int:
         return run(args.directory)
     start(args.config, workers=args.extraction_workers, minutes=args.benchmark_minutes,
           mode=args.mode, checkpoint=args.checkpoint, outer_split_file=args.outer_split_game_ids,
-          inner_split_file=args.inner_split_game_ids, tuning_folds_file=args.tuning_fold_game_ids)
+          inner_split_file=args.inner_split_game_ids, tuning_folds_file=args.tuning_fold_game_ids,
+          baseline_run=args.baseline_run, maia_weights=args.maia_weights,
+          feature_extension=args.feature_extension)
     return 0
 
 
