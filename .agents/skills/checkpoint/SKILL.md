@@ -29,6 +29,8 @@ Feature-definition or population changes require explicit approval before
 creating the new artifact. Use `extract-features --reuse-checkpoint <path>` to
 validate and reload a selected checkpoint.
 
-For a request to run a model, pass the resolved checkpoint to the future
-`train --checkpoint <path>` workflow. Until M1-T03 supplies that command,
-state that training is unavailable instead of claiming a model ran.
+For a request to run a model, pass the resolved checkpoint to
+`train --checkpoint <path>` or `benchmark-baselines --checkpoint <path>`.
+Version 2 checkpoints record extractor source hashes and dependency versions.
+Version 1 checkpoints are preserved but require new extraction for corrected
+feature semantics. Saved M1-T03 model runs still load through `load_model_run`.

@@ -44,9 +44,8 @@ def add_clock_features(df: pd.DataFrame) -> pd.DataFrame:
     df["_prev_own_clock_seconds"] = df.groupby(["GameNum", "Player"])[
         "_post_move_clock_seconds"
     ].shift(1)
-    df["own_pre_move_clock_seconds"] = (
-        df["_prev_own_clock_seconds"] + df["time_control_increment_seconds"]
-    )
+    # Lichess post-move clocks already include the increment for the next turn.
+    df["own_pre_move_clock_seconds"] = df["_prev_own_clock_seconds"]
 
     return _derive_clock_output_columns(df)
 

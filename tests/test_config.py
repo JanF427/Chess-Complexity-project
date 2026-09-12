@@ -1,5 +1,6 @@
-from pathlib import Path
 import unittest
+from itertools import pairwise
+from pathlib import Path
 
 from chess_complexity.config import load_config
 from chess_complexity.paths import find_project_root
@@ -14,12 +15,16 @@ class DefaultConfigTests(unittest.TestCase):
     def test_default_split_is_complete(self):
         self.assertEqual(self.config.sample_games, 24_000)
         self.assertEqual(self.config.split.total_games, self.config.sample_games)
+        self.assertEqual(self.config.runtime.worker_threads, 8)
+        self.assertEqual(self.config.model.family, "lightgbm")
+        self.assertEqual(self.config.model.classification_strategy, "multiclass")
+        self.assertFalse(self.config.model.tuning_enabled)
 
     def test_cpl_bands_are_exclusive_and_contiguous(self):
         bands = self.config.targets.bands
         self.assertIsNone(bands[0].minimum)
         self.assertIsNone(bands[-1].maximum)
-        for left, right in zip(bands, bands[1:]):
+        for left, right in pairwise(bands):
             self.assertEqual(left.maximum, right.minimum)
 
     def test_output_paths_are_project_relative(self):
@@ -38,6 +43,13 @@ class DefaultConfigTests(unittest.TestCase):
             self.config.paths.data_csv,
             self.root / "data" / "data_higher_ELO.csv",
         )
+
+    def test_usable_game_split_may_be_smaller_than_source_sample(self):
+        comparison = load_config(
+            "configs/m1_t04a_23955_games.toml", project_root=self.root,
+        )
+        self.assertEqual(comparison.sample_games, 24_000)
+        self.assertEqual(comparison.split.total_games, 23_955)
 
 
 if __name__ == "__main__":

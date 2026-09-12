@@ -16,17 +16,33 @@ configuration under `configs/` and active tests under `tests/`.
 
 ## Active Commands
 
-The `chess-complexity` command currently provides configuration validation,
-result-directory initialization, and a roadmap status view. Stable command names
-are reserved for later implementation phases:
+The `chess-complexity` command provides configuration validation,
+result-directory initialization, workflow status, `extract-features`, `train`,
+`benchmark-baselines`, and `benchmark-classification-strategies`. Saved inference
+commands are:
 
-- `extract-features`
-- `train`
 - `search-fens`
 - `predict-fen`
 
-Until implemented, reserved commands exit with a clear message and do not create
-analysis artifacts.
+`train --automl flaml` performs the T-05 bounded LightGBM tuning workflow. It
+requires exact outer and inner saved split files and never extracts features.
+
+`explain-models` performs the T-07 bounded TreeSHAP analysis of two completed
+LightGBM runs using a shared inner-validation sample. See
+`docs/environment/M1-T07.md` for input contracts and report interpretation.
+
+`predict-fen` constructs features for a supplied position using saved checkpoint
+metadata; it does not read the checkpoint feature table or source CSV.
+`search-fens` verifies the exact checkpoint, selects an explicit saved split, and
+scores bounded batches. See `docs/environment/M1-T08.md` for contracts and limits.
+
+Extraction and training are separate stages. A family benchmark validates and
+prepares one checkpoint in a deadline-controlled process, then runs families
+sequentially against the same saved preparation and split. The classification
+strategy benchmark uses only the outer training games to create a saved,
+game-disjoint inner train/calibration/validation split; outer calibration and
+test games remain unused. Per-run loading and feature-row prediction live in
+`modeling/training.py`; FEN inference and checkpoint search live in `inference/`.
 
 ## Main Scripts
 
@@ -41,5 +57,10 @@ Do not treat these scripts as the active implementation or modify them unless th
 ## Results Layout
 
 - `results/new results/model_runs/`: current model-training runs.
+- `results/new results/explanations/`: local T-07 reports, charts, sampled keys,
+  contributions, provenance, and completion/failure evidence.
 - `results/new results/fen_search/`: risky-FEN outputs and follow-up analyses.
 - `results/new results/logs/`: captured console output and error logs.
+- `results/new results/logs/run_jobs/`: supervised run configuration snapshots,
+  live status, progress events, and stdout/stderr logs. Launch with
+  `python -m chess_complexity.run_jobs start`; see the `start-run` project skill.

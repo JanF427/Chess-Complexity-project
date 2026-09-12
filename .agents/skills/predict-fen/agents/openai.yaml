@@ -1,0 +1,6 @@
+interface:
+  display_name: "Predict FEN"
+  short_description: "Score one chess position with a saved model"
+  default_prompt: "Use $predict-fen to score this FEN with my selected model run."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "Search FENs"
+  short_description: "Rank risky positions in a feature checkpoint"
+  default_prompt: "Use $search-fens to rank high-risk positions in my selected checkpoint."
+policy:
+  allow_implicit_invocation: true
