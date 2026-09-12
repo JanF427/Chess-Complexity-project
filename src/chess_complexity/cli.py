@@ -13,6 +13,7 @@ from chess_complexity.checkpoints import (
     load_checkpoint,
 )
 from chess_complexity.config import ConfigError, load_config, validate_config
+from chess_complexity.inference import predict_fen, search_checkpoint
 from chess_complexity.modeling.training import (
     CLASSIFICATION_STRATEGIES,
     MODEL_FAMILIES,
@@ -22,11 +23,6 @@ from chess_complexity.modeling.training import (
     train_checkpoint,
 )
 from chess_complexity.modeling.tuning import tune_lightgbm
-
-PLANNED_COMMANDS = {
-    "search-fens": "Phase 8: high-risk position search",
-    "predict-fen": "Phase 8: single-FEN inference",
-}
 
 
 def explain_models(*args, **kwargs):
@@ -114,16 +110,19 @@ def build_parser() -> argparse.ArgumentParser:
     explain_parser.add_argument("--sample-seed", type=int, default=46)
     explain_parser.add_argument("--time-budget-minutes", type=float, default=20.0)
     explain_parser.add_argument("--worker-threads", type=int, default=12)
-    subparsers.add_parser(
-        "search-fens", help="Reserved for high-risk FEN search."
-    )
-    predict_parser = subparsers.add_parser(
-        "predict-fen", help="Reserved for single-position scoring."
-    )
+    search_parser = subparsers.add_parser("search-fens", help="Rank risky positions in a compatible checkpoint.")
+    search_parser.add_argument("--model-run", type=Path, required=True, help="Completed saved model-run directory.")
+    search_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact checkpoint used by the model run.")
+    search_parser.add_argument("--split", choices=("train", "calibration", "test"), required=True)
+    search_parser.add_argument("--top-n", type=int, default=20, help="Rows retained for each ranking (default: 20).")
+    search_parser.add_argument("--max-games", type=int, default=100, help="Maximum split games to search (default: 100).")
+    predict_parser = subparsers.add_parser("predict-fen", help="Score a supplied chess position.")
+    predict_parser.add_argument("--model-run", type=Path, required=True, help="Completed saved model-run directory.")
+    predict_parser.add_argument("--checkpoint", type=Path, help="Exact checkpoint used by the model run, when relocated.")
     predict_parser.add_argument("--fen", required=True, help="Position in FEN notation.")
-    predict_parser.add_argument(
-        "--clock-seconds", type=float, help="Optional side-to-move clock value."
-    )
+    predict_parser.add_argument("--clock-seconds", type=float, help="Optional side-to-move clock value.")
+    predict_parser.add_argument("--time-control", help="Clock time control, for example 180+2.")
+    predict_parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
 
@@ -137,9 +136,8 @@ def _print_workflow_status() -> None:
     print("  benchmark-classification-strategies compare LightGBM multiclass and one-vs-rest")
     print("  train --automl flaml tune LightGBM regression and multiclass classification")
     print("  explain-models   create global and local TreeSHAP reports for comparable LightGBM runs")
-    print("Planned:")
-    for command, phase in PLANNED_COMMANDS.items():
-        print(f"  {command:<17}{phase}")
+    print("  predict-fen       score a supplied position with a saved model")
+    print("  search-fens       rank checkpoint positions by move-error probability")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -222,13 +220,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(f"SHAP explanation report: {directory}")
             return 0
+        if args.command == "predict-fen":
+            result = predict_fen(
+                args.model_run, args.fen, checkpoint_override=args.checkpoint,
+                clock_seconds=args.clock_seconds, time_control=args.time_control,
+            )
+            if args.format == "json":
+                import json
+                print(json.dumps(result, indent=2))
+            else:
+                print(f"Model run: {result['model_run']}")
+                print(f"Checkpoint: {result['checkpoint']}")
+                print(f"Predicted log-CPL: {result['predicted_log_cpl']:.4f}")
+                for band in result["bands"]:
+                    print(f"{band['name']}: {band['probability']:.3%} (threshold {band['decision_threshold']:.0%}; flagged={band['flagged']})")
+                print(f"Elapsed: {result['elapsed_ms']:.1f} ms")
+                print(f"Warning: {result['warning']}")
+            return 0
+        if args.command == "search-fens":
+            directory, summary = search_checkpoint(
+                args.model_run, args.checkpoint, split=args.split, top_n=args.top_n,
+                max_games=args.max_games, output_root=config.paths.fen_search_dir,
+            )
+            print(f"FEN search output: {directory}")
+            print(f"Searched {summary['searched_positions']} positions from {summary['searched_games']} games.")
+            print(f"Evaluation partition: {summary['evaluation_partition']}")
+            return 0
     except (ConfigError, CheckpointCompatibilityError, TrainingContractError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 
-    phase = PLANNED_COMMANDS[args.command]
-    print(
-        f"'{args.command}' is scaffolded but not implemented yet ({phase}).",
-        file=sys.stderr,
-    )
-    return 2
+    raise AssertionError(f"Unhandled command: {args.command}")

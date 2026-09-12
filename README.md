@@ -12,8 +12,9 @@ modified as part of active development.
 The active package includes a reproducible CPU model environment, reusable
 feature checkpoints, and leakage-safe baseline training.
 
-The feature-checkpoint workflow and comparable CPU baseline training are
-implemented. Inference commands remain planned for later milestones.
+The feature-checkpoint workflow, comparable CPU baseline training, and saved-model
+inference are implemented. Searches score only positions already present in a
+compatible feature checkpoint; raw CSV search remains deferred.
 
 ## Setup
 
@@ -39,6 +40,8 @@ uv run --locked --extra cpu --extra dev chess-complexity workflow-status
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml validate-config --require-data
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml init-results
 uv run --locked --extra cpu --extra dev chess-complexity extract-features --sample-games 2 --sampling-mode first
+uv run --locked --extra cpu chess-complexity predict-fen --model-run "results/new results/model_runs/<model-run>" --fen "<FEN>"
+uv run --locked --extra cpu chess-complexity search-fens --model-run "results/new results/model_runs/<model-run>" --checkpoint "results/new results/model_runs/<checkpoint>" --split test --top-n 20 --max-games 100
 uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint "results/new results/model_runs/<checkpoint>"
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/smoke_m1_t04a.toml benchmark-baselines --checkpoint "results/new results/model_runs/<checkpoint>" --time-budget-minutes 15
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/m1_t04a_23955_games.toml benchmark-classification-strategies --checkpoint "results/new results/model_runs/<checkpoint>" --outer-split-game-ids "results/new results/comparisons/<t04a>/split_game_ids.csv" --time-budget-minutes 15
@@ -51,13 +54,15 @@ $env:PYTHONPATH = "src"
 python -m chess_complexity workflow-status
 ```
 
-The remaining reserved workflow commands are:
+`predict-fen` scores any valid non-terminal standard-chess position using the
+exact FEN features recorded by a completed model run. A clock-enabled model also
+requires `--clock-seconds` and `--time-control`; engine-feature models are not
+supported for one-position scoring. The command never invents missing inputs.
 
-- `search-fens`
-- `predict-fen --fen "..."`
-
-Until their corresponding phases are implemented, these commands exit with a
-clear status message instead of pretending that an analysis ran.
+`search-fens` scores an explicit, compatible checkpoint and limits the work to
+the selected saved split. It writes timestamped local CSV and provenance files
+under `results/new results/fen_search/`. Its overall ranking is the maximum of
+the four error-band probabilities, so it does not weight error severity.
 
 `extract-features` writes a timestamped immutable checkpoint under
 `results/new results/model_runs/`. Reuse one only with an exact source and

@@ -14,8 +14,8 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T05 FLAML search | Implemented — pending representative run | M1-T04b |
 | M1-T06 CPU runtime optimization | Deferred by request | M1-T05 |
 | M1-T07 SHAP explainability | Implemented — report complete, pending human review | M1-T05 |
-| M1-T08 Single-FEN scoring | Not started | M1-T06 |
-| M1-T09 High-risk position search | Not started | M1-T08 |
+| M1-T08 Position scoring and checkpoint search | Implemented — pending human review | M1-T05 |
+| M1-T09 High-risk position search | Absorbed into M1-T08 | M1-T08 |
 
 ## Task cards
 
@@ -95,21 +95,16 @@ uses only an inner split of the outer training games.
 - **Status:** Implemented — audited version 2 analysis at `results/new results/explanations/20260912_204008Z_1e55f11c__shap_explanations`; pending human review. See `docs/environment/M1-T07.md` for validated contracts and limitations.
 - **Dependencies and approvals:** Depends on M1-T05.
 
-### M1-T08 — Implement Single-FEN Scoring
-- **Goal:** Match the legacy `predict_error_chances.py` capability.
-- **Input:** Valid FEN, optional clock, saved active model run.
-- **Output:** `predict-fen` with calibrated band probabilities, thresholds, model/feature identities, warnings, and elapsed time.
-- **Definition of Done:** Invalid FENs fail clearly; missing inputs are reported; inference order exactly matches training order.
-- **Status:** Not started.
-- **Dependencies and approvals:** Depends on M1-T06.
+### M1-T08 — Position Scoring and Checkpoint Search
+- **Goal:** Score a supplied FEN and rank high-risk positions already stored in a compatible checkpoint.
+- **Input:** A completed model run, its exact checkpoint, a valid FEN or selected saved split, and bounded top-N/game limits.
+- **Output:** `predict-fen` calibrated band probabilities and `search-fens` overall/per-band position rankings with provenance and timing.
+- **Definition of Done:** FEN features and saved feature order match exactly; invalid or unsupported inputs fail clearly; searches respect saved game splits and write immutable local outputs.
+- **Status:** Implemented — pending human review. Raw CSV search and new extraction are deferred; checkpoint search covers only extracted positions.
+- **Dependencies and approvals:** Depends on a completed compatible model run. T-06 remains useful for later performance tuning but is not a correctness dependency.
 
-### M1-T09 — Implement High-Risk Position Search
-- **Goal:** Match the legacy `find_high_risk_fens.py` capability.
-- **Input:** Saved model run, source CSV, selected split, top-N request.
-- **Output:** `search-fens` ranked overall/per-band positions with probabilities, identities, split, and filters.
-- **Definition of Done:** Training configuration and feature manifest are reused; split boundaries are respected; reproducible outputs are saved under `results/new results/fen_search/`; functional parity is reported without claiming identical predictions.
-- **Status:** Not started.
-- **Dependencies and approvals:** Depends on M1-T08; source data remains read-only and search scope bounded.
+### M1-T09 — High-Risk Position Search
+- **Status:** Absorbed into M1-T08. The first active implementation searches existing compatible checkpoints; raw CSV search remains deferred.
 
 ## Public interfaces
 - `extract-features`
@@ -117,8 +112,8 @@ uses only an inner split of the outer training games.
 - `train --automl flaml --time-budget-minutes <n>`
 - `benchmark-runtime --mode extract|train|automl|predict-fen --worker-threads <n>`
 - `explain-models --model-runs <cfo-run> <random-run> --checkpoint <path> [--sample-size 1000 --sample-seed 46 --time-budget-minutes 20 --worker-threads 12]`
-- `predict-fen --fen <FEN> [--clock-seconds <n>]`
-- `search-fens --model-run <path> --split <test|calibration|train|unused> --top-n <n>`
+- `predict-fen --model-run <path> --fen <FEN> [--checkpoint <path>] [--clock-seconds <n> --time-control <base+increment>] [--format text|json]`
+- `search-fens --model-run <path> --checkpoint <path> --split <test|calibration|train> [--top-n 20 --max-games 100]`
 
 ## Completion target
 

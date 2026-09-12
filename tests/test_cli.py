@@ -42,6 +42,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(explain.call_args.args[0], (Path("cfo"), Path("random")))
         self.assertEqual(explain.call_args.kwargs["sample_size"], 10)
 
+    def test_predict_fen_forwards_saved_model_contract(self):
+        result = {"model_run": "model", "checkpoint": "checkpoint", "predicted_log_cpl": 0.1,
+                  "bands": [], "elapsed_ms": 1.0, "warning": "warning"}
+        with patch("chess_complexity.cli.predict_fen", return_value=result) as predict:
+            exit_code = main(["predict-fen", "--model-run", "model", "--fen", "fen", "--format", "json"])
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(predict.call_args.args, (Path("model"), "fen"))
+
 
 if __name__ == "__main__":
     unittest.main()
