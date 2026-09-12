@@ -83,24 +83,32 @@ def test_class_order_matches_the_five_configured_bands():
 def test_run_metadata_mismatch_is_rejected(tmp_path):
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
-    (checkpoint / METADATA_NAME).write_text(json.dumps({"checkpoint_sha256": "checkpoint-id"}))
     columns, classes = ["feature_a"], ["accurate", "inaccuracy", "mistake", "blunder", "severe_blunder"]
     metadata = {
         "model_family": "lightgbm", "classification_strategy": "multiclass", "evaluation_partition": "inner_validation",
         "checkpoint": {"sha256": "checkpoint-id"},
         "identities": {"target": fingerprint(asdict(_config().targets)), "feature_order": fingerprint({"columns": columns})},
     }
+    (checkpoint / METADATA_NAME).write_text(json.dumps({"checkpoint_sha256": "checkpoint-id", "predictor_columns": columns}))
+    metadata["target"] = asdict(_config().targets)
+    metadata["identities"]["checkpoint"] = metadata["checkpoint"]
+    from chess_complexity.modeling.training import assign_splits
+    frame = pd.DataFrame({"game_id": range(5), "source_game_id": [str(i) for i in range(5)]})
+    outer = assign_splits(frame, _config())[["game_id", "preassigned_data_split"]].sort_values("game_id")
+    inner = pd.DataFrame({"game_id": sorted(outer.loc[outer.preassigned_data_split == "train", "game_id"]),
+                          "preassigned_data_split": ["train", "calibration", "test"]})
+    metadata["identities"]["outer_split"] = fingerprint({"games": outer.to_dict("records")})
+    metadata["identities"]["split"] = fingerprint({"games": inner.to_dict("records")})
     runs = []
     for name in ("cfo", "random"):
         run = tmp_path / name
         run.mkdir()
         (run / "training_config.json").write_text(json.dumps(metadata))
-        pd.DataFrame({"game_id": [1, 2, 3], "preassigned_data_split": ["train", "calibration", "test"]}).to_csv(run / "split_game_ids.csv", index=False)
+        inner.to_csv(run / "split_game_ids.csv", index=False)
         runs.append(run)
     bad = json.loads((runs[1] / "training_config.json").read_text())
     bad["identities"]["feature_order"] = "mismatch"
     (runs[1] / "training_config.json").write_text(json.dumps(bad))
-    frame = pd.DataFrame({"game_id": [1, 2, 3]})
     with (patch("chess_complexity.reporting.shap.load_model_run", return_value=(object(), object(), object(), columns, classes)),
           pytest.raises(TrainingContractError, match="feature-order identity")):
         _validate_runs((runs[0], runs[1]), checkpoint, frame, _config())

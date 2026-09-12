@@ -27,6 +27,10 @@ commands for later phases are:
 `train --automl flaml` performs the T-05 bounded LightGBM tuning workflow. It
 requires exact outer and inner saved split files and never extracts features.
 
+`explain-models` performs the T-07 bounded TreeSHAP analysis of two completed
+LightGBM runs using a shared inner-validation sample. See
+`docs/environment/M1-T07.md` for input contracts and report interpretation.
+
 Until implemented, reserved commands exit with a clear message and do not create
 analysis artifacts.
 
@@ -51,6 +55,8 @@ Do not treat these scripts as the active implementation or modify them unless th
 ## Results Layout
 
 - `results/new results/model_runs/`: current model-training runs.
+- `results/new results/explanations/`: local T-07 reports, charts, sampled keys,
+  contributions, provenance, and completion/failure evidence.
 - `results/new results/fen_search/`: risky-FEN outputs and follow-up analyses.
 - `results/new results/logs/`: captured console output and error logs.
 - `results/new results/logs/run_jobs/`: supervised run configuration snapshots,

@@ -22,12 +22,20 @@ from chess_complexity.modeling.training import (
     train_checkpoint,
 )
 from chess_complexity.modeling.tuning import tune_lightgbm
-from chess_complexity.reporting.shap import explain_models
 
 PLANNED_COMMANDS = {
     "search-fens": "Phase 8: high-risk position search",
     "predict-fen": "Phase 8: single-FEN inference",
 }
+
+
+def explain_models(*args, **kwargs):
+    """Keep the optional SHAP dependency out of unrelated CLI commands."""
+    try:
+        from chess_complexity.reporting.shap import explain_models as run_explanations
+    except ImportError as exc:
+        raise TrainingContractError("explain-models requires the project's CPU extras (including SHAP).") from exc
+    return run_explanations(*args, **kwargs)
 
 
 def build_parser() -> argparse.ArgumentParser:

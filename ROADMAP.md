@@ -92,7 +92,7 @@ uses only an inner split of the outer training games.
 - **Input:** Top models, feature manifest, bounded held-out sample.
 - **Output:** Global, per-band, and local explanations for representative FENs.
 - **Definition of Done:** Every explanation identifies model run, feature order, sample, and limitations.
-- **Status:** Implemented — completed saved-model analysis at `results/new results/explanations/20260912_202126Z_7952b70c__shap_explanations`; pending human review.
+- **Status:** Implemented — audited version 2 analysis at `results/new results/explanations/20260912_204008Z_1e55f11c__shap_explanations`; pending human review. See `docs/environment/M1-T07.md` for validated contracts and limitations.
 - **Dependencies and approvals:** Depends on M1-T05.
 
 ### M1-T08 — Implement Single-FEN Scoring
