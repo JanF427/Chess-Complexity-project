@@ -22,7 +22,7 @@ from chess_complexity.modeling.training import (
     benchmark_classification_strategies,
     train_checkpoint,
 )
-from chess_complexity.modeling.tuning import tune_lightgbm
+from chess_complexity.modeling.tuning import benchmark_tuning_methods, tune_lightgbm
 
 
 def explain_models(*args, **kwargs):
@@ -86,6 +86,14 @@ def build_parser() -> argparse.ArgumentParser:
     train_parser.add_argument("--time-budget-minutes", type=float, help="Total FLAML search budget in minutes.")
     train_parser.add_argument("--outer-split-game-ids", type=Path, help="Saved T-04a outer split required by FLAML.")
     train_parser.add_argument("--inner-split-game-ids", type=Path, help="Saved T-04b inner split required by FLAML.")
+    tuning_parser = subparsers.add_parser(
+        "benchmark-tuning-methods", help="Compare FLAML CFO and random LightGBM tuning on saved T-05 folds.",
+    )
+    tuning_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact compatible feature checkpoint directory.")
+    tuning_parser.add_argument("--outer-split-game-ids", type=Path, required=True, help="Saved T-04a outer split CSV.")
+    tuning_parser.add_argument("--inner-split-game-ids", type=Path, required=True, help="Saved T-04b inner split CSV.")
+    tuning_parser.add_argument("--tuning-fold-game-ids", type=Path, required=True, help="Saved T-05 seed-45 tuning-fold CSV.")
+    tuning_parser.add_argument("--time-budget-minutes", type=float, default=120.0, help="Must be 120 minutes of search.")
     benchmark_parser = subparsers.add_parser("benchmark-baselines", help="Compare fixed CPU baseline model families.")
     benchmark_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact compatible feature checkpoint directory.")
     benchmark_parser.add_argument("--split-game-ids", type=Path, help="Existing compatible game split CSV.")
@@ -116,11 +124,15 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--split", choices=("train", "calibration", "test"), required=True)
     search_parser.add_argument("--top-n", type=int, default=20, help="Rows retained for each ranking (default: 20).")
     search_parser.add_argument("--max-games", type=int, default=100, help="Maximum split games to search (default: 100).")
-    predict_parser = subparsers.add_parser("predict-fen", help="Score a supplied chess position.")
+    predict_parser = subparsers.add_parser(
+        "predict-fen", help="Score a supplied chess position."
+    )
     predict_parser.add_argument("--model-run", type=Path, required=True, help="Completed saved model-run directory.")
     predict_parser.add_argument("--checkpoint", type=Path, help="Exact checkpoint used by the model run, when relocated.")
     predict_parser.add_argument("--fen", required=True, help="Position in FEN notation.")
-    predict_parser.add_argument("--clock-seconds", type=float, help="Optional side-to-move clock value.")
+    predict_parser.add_argument(
+        "--clock-seconds", type=float, help="Optional side-to-move clock value."
+    )
     predict_parser.add_argument("--time-control", help="Clock time control, for example 180+2.")
     predict_parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
@@ -135,6 +147,7 @@ def _print_workflow_status() -> None:
     print("  benchmark-baselines compare fixed CPU model families on one checkpoint and split")
     print("  benchmark-classification-strategies compare LightGBM multiclass and one-vs-rest")
     print("  train --automl flaml tune LightGBM regression and multiclass classification")
+    print("  benchmark-tuning-methods compare corrected FLAML CFO and random search")
     print("  explain-models   create global and local TreeSHAP reports for comparable LightGBM runs")
     print("  predict-fen       score a supplied position with a saved model")
     print("  search-fens       rank checkpoint positions by move-error probability")
@@ -198,6 +211,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(f"Completed model run: {directory}")
             return 0
+        if args.command == "benchmark-tuning-methods":
+            directory, complete = benchmark_tuning_methods(
+                args.checkpoint, config, outer_split_file=args.outer_split_game_ids,
+                inner_split_file=args.inner_split_game_ids, tuning_folds_file=args.tuning_fold_game_ids,
+                time_budget_minutes=args.time_budget_minutes,
+            )
+            print(f"CFO versus random tuning comparison: {directory}")
+            return 0 if complete else 1
         if args.command == "benchmark-baselines":
             directory, complete = benchmark_baselines(
                 args.checkpoint, config, split_file=args.split_game_ids,

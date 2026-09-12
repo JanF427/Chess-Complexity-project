@@ -4,6 +4,7 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import joblib
@@ -98,12 +99,77 @@ def test_incomplete_trials_are_not_selected(tmp_path):
         {"status": "complete", "objective": 0.7, "folds_completed": [0, 1, 2], "worker_elapsed_seconds": 1},
     ]
     with patch("chess_complexity.modeling.tuning._run_worker", side_effect=outcomes):
-        table, selected = _search_objective(
+        table, selected, summary = _search_objective(
             tmp_path, prepared_file, folds_file, config, "regression", 1, 1, None, max_trials=2,
         )
     assert len(table) == 2
     assert selected is not None
     assert selected != FIXED_PARAMETERS
+    assert summary["unique_completed_trials"] == 1
+
+
+class _Suggestions:
+    instances: ClassVar[list[Any]] = []
+    suggestions: ClassVar[list[Any]] = []
+
+    def __init__(self, **_kwargs):
+        self.completed = []
+        self.index = 0
+        self.__class__.instances.append(self)
+
+    def suggest(self, _trial_id):
+        value = self.__class__.suggestions[self.index]
+        self.index += 1
+        return value
+
+    def on_trial_complete(self, trial_id, result=None, error=False):
+        self.completed.append((trial_id, result, error))
+
+
+def test_t05_recovers_after_empty_cfo_suggestion(tmp_path):
+    config = replace(load_config(), runtime=replace(load_config().runtime, worker_threads=1))
+    prepared_file, folds_file = tmp_path / "prepared.joblib", tmp_path / "folds.csv"
+    joblib.dump(_prepared(), prepared_file)
+    assign_tuning_folds(_prepared()).to_csv(folds_file, index=False)
+    second = {**FIXED_PARAMETERS, "n_estimators": 150}
+    _Suggestions.instances, _Suggestions.suggestions = [], [FIXED_PARAMETERS, None, second]
+    outcomes = [
+        {"status": "complete", "objective": 0.6, "folds_completed": [0, 1, 2], "worker_elapsed_seconds": 1},
+        {"status": "complete", "objective": 0.5, "folds_completed": [0, 1, 2], "worker_elapsed_seconds": 1},
+    ]
+    with patch("chess_complexity.modeling.tuning.CFO", _Suggestions), patch(
+        "chess_complexity.modeling.tuning._run_worker", side_effect=outcomes,
+    ) as worker:
+        table, selected, summary = _search_objective(
+            tmp_path, prepared_file, folds_file, config, "regression", 1, 1, None, max_trials=3,
+        )
+    assert len(table) == 2
+    assert worker.call_count == 2
+    assert selected["n_estimators"] == 150
+    assert summary["proposals"] == 3
+    assert _Suggestions.instances[0].completed[0][0] == "0"
+
+
+def test_t05_reuses_duplicate_suggestions_without_refitting(tmp_path):
+    config = replace(load_config(), runtime=replace(load_config().runtime, worker_threads=1))
+    prepared_file, folds_file = tmp_path / "prepared.joblib", tmp_path / "folds.csv"
+    joblib.dump(_prepared(), prepared_file)
+    assign_tuning_folds(_prepared()).to_csv(folds_file, index=False)
+    second = {**FIXED_PARAMETERS, "n_estimators": 150}
+    _Suggestions.instances, _Suggestions.suggestions = [], [FIXED_PARAMETERS, FIXED_PARAMETERS, second]
+    outcomes = [
+        {"status": "complete", "objective": 0.6, "folds_completed": [0, 1, 2], "worker_elapsed_seconds": 1},
+        {"status": "complete", "objective": 0.5, "folds_completed": [0, 1, 2], "worker_elapsed_seconds": 1},
+    ]
+    with patch("chess_complexity.modeling.tuning.CFO", _Suggestions), patch(
+        "chess_complexity.modeling.tuning._run_worker", side_effect=outcomes,
+    ) as worker:
+        table, selected, _ = _search_objective(
+            tmp_path, prepared_file, folds_file, config, "regression", 1, 1, None, max_trials=3,
+        )
+    assert worker.call_count == 2
+    assert (table["status"] == "reused").sum() == 1
+    assert selected["n_estimators"] == 150
 
 
 def test_tuned_parameters_are_preserved_in_saved_run(tmp_path):

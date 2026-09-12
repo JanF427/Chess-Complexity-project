@@ -11,7 +11,7 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T03 Leakage-safe training | Implemented — pending human review | M1-T02 |
 | M1-T04 CPU model baselines (T-04a) | Implemented — representative run complete, pending human review | M1-T03 |
 | M1-T04b Classification strategy comparison | Implemented — representative run complete, pending human review | M1-T04 |
-| M1-T05 FLAML search | Implemented — pending representative run | M1-T04b |
+| M1-T05 FLAML search | Corrected CFO versus random comparison implemented — pending representative run | M1-T04b |
 | M1-T06 CPU runtime optimization | Deferred by request | M1-T05 |
 | M1-T07 SHAP explainability | Implemented — report complete, pending human review | M1-T05 |
 | M1-T08 Position scoring and checkpoint search | Implemented — pending human review | M1-T05 |
@@ -76,7 +76,12 @@ uses only an inner split of the outer training games.
 - **Input:** Family–strategy combinations retained by M1-T04b, training games only, group-aware folds, fixed checkpoint, approved time budget.
 - **Output:** FLAML leaderboard, selected configurations, runtime records, reproducible saved models.
 - **Definition of Done:** No game crosses folds; calibration games are reserved; test games remain untouched until final evaluation.
-- **Status:** Implemented — pending representative run and human review.
+- **Status:** The original CFO run completed, but an audit found that its wrapper
+  stopped after a temporary empty CFO suggestion, did not pass the fixed
+  baseline result back to CFO, and did not enable time-cost-aware search. A
+  corrected, bounded CFO-versus-random comparison is implemented and pending
+  the approved representative run and human review. The original artifacts are
+  retained as historical evidence.
 - **Dependencies and approvals:** Depends on M1-T04b; search scope/time budget require approval.
 
 ### M1-T06 — Optimize CPU Runtime
@@ -110,8 +115,9 @@ uses only an inner split of the outer training games.
 - `extract-features`
 - `train --model <name>`
 - `train --automl flaml --time-budget-minutes <n>`
-- `benchmark-runtime --mode extract|train|automl|predict-fen --worker-threads <n>`
+- `benchmark-tuning-methods --checkpoint <path> --outer-split-game-ids <path> --inner-split-game-ids <path> --tuning-fold-game-ids <path> --time-budget-minutes 120`
 - `explain-models --model-runs <cfo-run> <random-run> --checkpoint <path> [--sample-size 1000 --sample-seed 46 --time-budget-minutes 20 --worker-threads 12]`
+- `benchmark-runtime --mode extract|train|automl|predict-fen --worker-threads <n>`
 - `predict-fen --model-run <path> --fen <FEN> [--checkpoint <path>] [--clock-seconds <n> --time-control <base+increment>] [--format text|json]`
 - `search-fens --model-run <path> --checkpoint <path> --split <test|calibration|train> [--top-n 20 --max-games 100]`
 

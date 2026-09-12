@@ -1,0 +1,88 @@
+[project]
+name = "Chess Complexity M1-T05 corrected CFO versus random tuning"
+random_seed = 42
+
+[paths]
+data_csv = "data/data_higher_ELO.csv"
+results_dir = "results/new results"
+model_runs_dir = "results/new results/model_runs"
+fen_search_dir = "results/new results/fen_search"
+logs_dir = "results/new results/logs"
+
+[data]
+sample_games = 24000
+sample_games_randomly = true
+game_pool_random_seed = 42
+chunk_rows = 200000
+
+[split]
+train_games = 19955
+calibration_games = 2000
+test_games = 2000
+random_seed = 43
+
+[features]
+use_fen = true
+use_clock = false
+use_eval_stats = false
+checkpoint_filename = "feature_extraction_checkpoint.pkl"
+fen_feature_groups = [
+  "material_piece_count", "mobility", "castling_king_history", "center_pawn_structure",
+  "loose_hanging_material", "captures_contact", "checks_king_danger", "tactical_motifs",
+  "king_adjacent_hanging", "queen_activity", "passed_pawns", "heavy_piece_infiltration",
+  "game_progress", "direct_threats", "king_escape", "open_file_pressure", "phase_flags",
+  "move_safety", "static_exchange", "choice_difficulty", "forcing_threats", "sound_tactics",
+  "pawn_races",
+]
+eval_top_j = 5
+eval_mate_pawns = 50.0
+forced_line_gap_pawns = 1.0
+
+[targets]
+regression_cpl_cap_pawns = 10.0
+
+[[targets.bands]]
+name = "accurate"
+maximum = 0.3
+decision_threshold = 0.40
+
+[[targets.bands]]
+name = "inaccuracy"
+minimum = 0.3
+maximum = 1.0
+decision_threshold = 0.30
+
+[[targets.bands]]
+name = "mistake"
+minimum = 1.0
+maximum = 2.0
+decision_threshold = 0.15
+
+[[targets.bands]]
+name = "blunder"
+minimum = 2.0
+maximum = 5.0
+decision_threshold = 0.10
+
+[[targets.bands]]
+name = "severe_blunder"
+minimum = 5.0
+decision_threshold = 0.05
+
+[model]
+family = "lightgbm"
+classification_strategy = "multiclass"
+calibration_method = "sigmoid"
+regression_tuning_trials = 0
+classifier_tuning_trials = 0
+classifier_tuning_objective = "log_loss"
+tuning_enabled = true
+hist_gradient_boosting_max_iter = 100
+hist_gradient_boosting_learning_rate = 0.1
+hist_gradient_boosting_max_leaf_nodes = 31
+hist_gradient_boosting_min_samples_leaf = 20
+
+[runtime]
+log_level = "INFO"
+worker_threads = 12
+device = "cpu"

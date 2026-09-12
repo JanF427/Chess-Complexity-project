@@ -1,0 +1,4 @@
+interface:
+  display_name: "Compare Model Runs"
+  short_description: "Compare chess ML runs and rank key metrics"
+  default_prompt: "Use $compare-model-runs to compare two model-run directories and return the primary metrics table."

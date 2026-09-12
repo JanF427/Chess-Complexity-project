@@ -40,9 +40,9 @@ uv run --locked --extra cpu --extra dev chess-complexity workflow-status
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml validate-config --require-data
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml init-results
 uv run --locked --extra cpu --extra dev chess-complexity extract-features --sample-games 2 --sampling-mode first
+uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint "results/new results/model_runs/<checkpoint>"
 uv run --locked --extra cpu chess-complexity predict-fen --model-run "results/new results/model_runs/<model-run>" --fen "<FEN>"
 uv run --locked --extra cpu chess-complexity search-fens --model-run "results/new results/model_runs/<model-run>" --checkpoint "results/new results/model_runs/<checkpoint>" --split test --top-n 20 --max-games 100
-uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint "results/new results/model_runs/<checkpoint>"
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/smoke_m1_t04a.toml benchmark-baselines --checkpoint "results/new results/model_runs/<checkpoint>" --time-budget-minutes 15
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/m1_t04a_23955_games.toml benchmark-classification-strategies --checkpoint "results/new results/model_runs/<checkpoint>" --outer-split-game-ids "results/new results/comparisons/<t04a>/split_game_ids.csv" --time-budget-minutes 15
 ```
@@ -162,6 +162,22 @@ use the inner calibration/validation or outer calibration/test games for search.
 ```powershell
 .venv/Scripts/python.exe -m chess_complexity --config configs/m1_t05_lightgbm_tuning.toml train --checkpoint "results/new results/model_runs/20260912_113554Z__feature_checkpoint" --automl flaml --time-budget-minutes 60 --outer-split-game-ids "results/new results/comparisons/20260912_113907Z_3ffec3aa__cpu_baselines/split_game_ids.csv" --inner-split-game-ids "results/new results/comparisons/20260912_131045Z_9c05c9d6__lightgbm_classification_strategies/inner_split_game_ids.csv"
 ```
+
+The original representative CFO run is retained as historical evidence. It
+stopped regression early after interpreting a temporary empty FLAML suggestion
+as completion. The follow-up comparison corrects that handling, supplies the
+fixed baseline to each searcher, enables time-cost-aware CFO behavior, and
+reuses duplicate parameter proposals rather than refitting them.
+
+```powershell
+.venv/Scripts/python.exe -m chess_complexity --config configs/m1_t05_cfo_vs_random.toml benchmark-tuning-methods --checkpoint "results/new results/model_runs/20260912_113554Z__feature_checkpoint" --outer-split-game-ids "results/new results/comparisons/20260912_113907Z_3ffec3aa__cpu_baselines/split_game_ids.csv" --inner-split-game-ids "results/new results/comparisons/20260912_131045Z_9c05c9d6__lightgbm_classification_strategies/inner_split_game_ids.csv" --tuning-fold-game-ids "results/new results/comparisons/20260912_150640Z_f2ca1938__lightgbm_tuning/tuning_fold_game_ids.csv" --time-budget-minutes 120
+```
+
+The supervised equivalent uses `--mode tuning-method-benchmark` with the same
+checkpoint and three split arguments. It runs CFO and random search sequentially:
+20 minutes each for regression and 40 minutes each for classification, then
+fits fixed, CFO-selected, and random-selected final models on the same inner
+partitions. Outputs are inner-validation evidence only.
 
 ## T-07 SHAP explanations
 
