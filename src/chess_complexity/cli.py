@@ -147,7 +147,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     try:
-        config = load_config(Path(args.config))
+        # Single-position inference uses only the selected run's saved configuration.
+        config = None if args.command == "predict-fen" else load_config(Path(args.config))
         if args.command == "validate-config":
             validate_config(config, require_data=args.require_data)
             print(f"Configuration valid: {config.source_file}")
@@ -232,8 +233,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Model run: {result['model_run']}")
                 print(f"Checkpoint: {result['checkpoint']}")
                 print(f"Predicted log-CPL: {result['predicted_log_cpl']:.4f}")
+                print(f"Probabilities: {result['probability_semantics']}")
                 for band in result["bands"]:
-                    print(f"{band['name']}: {band['probability']:.3%} (threshold {band['decision_threshold']:.0%}; flagged={band['flagged']})")
+                    lower = band.get("minimum")
+                    upper = band.get("maximum")
+                    cpl_range = (f"< {upper}" if lower is None else
+                                 f">= {lower}" if upper is None else f"[{lower}, {upper})")
+                    print(f"{band['name']}: {band['probability']:.3%} "
+                          f"(CPL pawns {cpl_range}; "
+                          f"threshold {band['decision_threshold']:.0%}; flagged={band['flagged']})")
                 print(f"Elapsed: {result['elapsed_ms']:.1f} ms")
                 print(f"Warning: {result['warning']}")
             return 0
@@ -246,7 +254,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Searched {summary['searched_positions']} positions from {summary['searched_games']} games.")
             print(f"Evaluation partition: {summary['evaluation_partition']}")
             return 0
-    except (ConfigError, CheckpointCompatibilityError, TrainingContractError) as exc:
+    except (ConfigError, CheckpointCompatibilityError, TrainingContractError, OSError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 
