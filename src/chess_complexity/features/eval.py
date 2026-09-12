@@ -58,11 +58,11 @@ def _parse_mate_value(value):
 
 ## Collect Eval_Var* columns present in the DataFrame.
 def _eval_columns(df: pd.DataFrame):
-    cols = []
-    i = 1
-    while f"Eval_Var{i}" in df.columns:
-        cols.append(f"Eval_Var{i}")
-        i += 1
+    prefix = "Eval_Var"
+    cols = sorted((c for c in df.columns if c.startswith(prefix) and c[len(prefix):].isdigit()),
+                  key=lambda c: int(c[len(prefix):]))
+    if cols != [f"Eval_Var{i}" for i in range(1, len(cols) + 1)]:
+        raise ValueError("Eval_Var columns must be consecutively numbered from 1.")
     return cols
 
 
@@ -88,8 +88,11 @@ def extract_eval_features(
     parsed = []
     for col in eval_cols:
         v = parse_eval_pawns(row.get(col), mate_pawns)
-        if v is not None:
-            parsed.append(v)
+        if v is None:
+            # Only a contiguous prefix has known candidate ranks. Missing tails
+            # occur normally when fewer legal moves than MultiPV are available.
+            break
+        parsed.append(v)
 
     out = {}
     own_evals = [v if side_white else -v for v in parsed]

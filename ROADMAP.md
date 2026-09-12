@@ -9,8 +9,8 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T01 Environment | Done | — |
 | M1-T02 Data/checkpoint pipeline | Done | M1-T01 |
 | M1-T03 Leakage-safe training | Implemented — pending human review | M1-T02 |
-| M1-T04 CPU model baselines (T-04a) | Implemented — pending human review | M1-T03 |
-| M1-T04b Classification strategy comparison | Not started | M1-T04 |
+| M1-T04 CPU model baselines (T-04a) | Implemented — representative run complete, pending human review | M1-T03 |
+| M1-T04b Classification strategy comparison | Implemented — representative run complete, pending human review | M1-T04 |
 | M1-T05 FLAML search | Not started | M1-T04b |
 | M1-T06 CPU runtime optimization | Not started | M1-T05 |
 | M1-T07 SHAP explainability | Not started | M1-T05 |
@@ -18,6 +18,14 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T09 High-risk position search | Not started | M1-T08 |
 
 ## Task cards
+
+The active-code correctness update introduces checkpoint version 2 and regression
+tests for extraction, artifact safety, calibration, and baseline deadlines.
+Existing v1 checkpoint/smoke artifacts remain historical evidence. Restart of the
+24,000-game extraction completed with 23,955 usable games after first-row removal.
+The representative T-04a comparison completed on its corresponding game split.
+M1-T03 and T-04a still require human review; T-04b's representative comparison
+uses only an inner split of the outer training games.
 
 ### M1-T01 — Install the CPU Model Environment
 - **Goal:** Enable CPU ML libraries in the active package.
@@ -49,9 +57,9 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Input:** Fixed checkpoint, fixed game splits, common model interface.
 - **Output:** Dummy, linear, HistGradientBoosting, Extra Trees, Random Forest, LightGBM, CatBoost, and optional XGBoost results.
 - **Definition of Done:** Each model records held-out metrics, calibration quality, training time, peak memory, model size, and feature-row prediction latency. End-to-end FEN latency remains T-08 work.
-- **Status:** Implemented — pending human review. The 240-game smoke suite is
-  bounded engineering evidence only; a representative-scale comparison remains
-  a separately approved follow-up.
+- **Status:** Implemented — pending human review. The 24,000-requested-game
+  representative run produced 23,955 usable games and all eight fixed families
+  completed on the same outer split. LightGBM is the provisional default.
 - **Dependencies and approvals:** Depends on M1-T03; long runs require approval.
 
 ### M1-T04b — Compare Multiclass and One-vs-Rest Classification
@@ -59,7 +67,8 @@ This roadmap builds the active model and workflow first. It removes the former r
 - **Input:** Same checkpoint, ordered features, game partitions, CPL bands, calibration method, and approved total compute budget for each strategy.
 - **Output:** Per-band PR-AUC, ROC-AUC, calibration quality, runtime, and peak-memory comparison; retained family–strategy combinations for M1-T05.
 - **Definition of Done:** Compare both strategies using game-disjoint validation within the training partition. Fit any calibration used for screening on a separate game-disjoint subset of training games; reserve the outer calibration games for final calibration and test games for final evaluation. Apply the one-vs-rest compute budget across all five classifiers combined. Report probability normalization semantics explicitly. Carry both strategies into M1-T05 when evidence does not clearly favor one; final selection follows tuning and human review.
-- **Status:** Not started.
+- **Status:** Implemented — representative LightGBM strategy comparison completed;
+  pending human review.
 - **Dependencies and approvals:** Depends on M1-T04; implementation includes the deferred one-vs-rest mode. Long runs and comparison budgets require approval.
 
 ### M1-T05 — Add FLAML Search

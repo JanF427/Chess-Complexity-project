@@ -81,9 +81,7 @@ def load_game_sample(
                 if len(selected) < games:
                     selected.add(int(game_id))
             kept.append(chunk.loc[values.isin(selected)].copy())
-            # The source is ordered by GameNum. Once a later game begins, all selected games ended.
-            if len(selected) == games and int(values.min()) > max(selected):
-                break
+            # Continue to EOF: selected games may span non-adjacent source chunks.
         if len(selected) < games:
             raise DatasetValidationError(f"Requested {games} games but source ended after {len(selected)}.")
     data = pd.concat(kept, ignore_index=True)
@@ -96,7 +94,7 @@ def load_game_sample(
 
 
 def reconstruct_pre_move_positions(
-    data: pd.DataFrame, *, progress: ProgressCallback | None = None,
+    data: pd.DataFrame, *, progress: ProgressCallback | None = None, use_clock: bool = False,
 ) -> tuple[pd.DataFrame, SampleSummary]:
     """Validate game rows and attach a verified pre-move FEN to usable plies."""
 
@@ -115,6 +113,9 @@ def reconstruct_pre_move_positions(
     if frame.duplicated(["GameNum", "ply_number"]).any():
         raise DatasetValidationError("Source contains duplicate game/ply keys.")
     frame = frame.sort_values(["GameNum", "ply_number"], kind="stable").reset_index(drop=True)
+    if use_clock:
+        from chess_complexity.features.clock import add_clock_features
+        frame = add_clock_features(frame)
     frame["pre_fen"] = frame.groupby("GameNum", sort=False)["FEN"].shift(1)
     dropped = int(frame["pre_fen"].isna().sum())
     frame = frame.dropna(subset=["pre_fen"]).reset_index(drop=True)
@@ -123,6 +124,8 @@ def reconstruct_pre_move_positions(
     for count, row in enumerate(frame.itertuples(index=False), 1):
         try:
             board = chess.Board(row.pre_fen)
+            if not board.is_valid():
+                raise DatasetValidationError("Invalid pre-move board.")
             expected_turn = chess.WHITE if row.Player == "w" else chess.BLACK
             if board.turn != expected_turn:
                 raise DatasetValidationError(

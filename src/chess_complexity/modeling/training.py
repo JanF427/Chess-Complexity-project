@@ -1,17 +1,19 @@
-"""Leakage-safe HistGradientBoosting training and persisted run contracts."""
+"""Game-disjoint CPU baseline training and persisted run contracts."""
 
 from __future__ import annotations
 
 import ctypes
 import json
+import math
 import multiprocessing
 import platform
-import queue
-import shutil
+import subprocess
+import sys
 import tempfile
 import time
+import uuid
 import warnings
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -59,11 +61,11 @@ from chess_complexity.checkpoints import (
     MANIFEST_NAME,
     METADATA_NAME,
     PREDICTOR_COLUMNS_NAME,
-    CheckpointCompatibilityError,
+    fingerprint,
     load_checkpoint,
     sha256_file,
 )
-from chess_complexity.config import ProjectConfig
+from chess_complexity.config import ProjectConfig, validate_config
 from chess_complexity.progress import ProgressCallback
 
 RUN_VERSION = 1
@@ -75,6 +77,9 @@ MODEL_FAMILIES = (
     "dummy", "linear", "hist-gradient-boosting", "extra-trees", "random-forest",
     "lightgbm", "catboost", "xgboost",
 )
+CLASSIFICATION_STRATEGIES = ("multiclass", "one-vs-rest")
+INNER_SPLIT_SEED = 44
+INNER_SPLIT_COUNTS = (15_955, 2_000, 2_000)
 
 
 class TrainingContractError(ValueError):
@@ -142,6 +147,110 @@ def build_estimators(family: str, config: ProjectConfig) -> tuple[Any, Any, dict
     return XGBRegressor(objective="reg:squarederror", **common), XGBClassifier(objective="multi:softprob", **common), common
 
 
+def _lightgbm_binary_estimator(config: ProjectConfig) -> Any:
+    try:
+        from lightgbm import LGBMClassifier
+    except ImportError as exc:
+        raise TrainingContractError("lightgbm is unavailable; install the cpu extra.") from exc
+    return LGBMClassifier(
+        objective="binary", n_estimators=100, learning_rate=0.1, num_leaves=31,
+        random_state=config.random_seed, n_jobs=config.runtime.worker_threads, verbosity=-1,
+    )
+
+
+def _normalize_probabilities(probabilities: np.ndarray, classes: int = 5) -> np.ndarray:
+    values = np.asarray(probabilities, dtype=float)
+    if (values.ndim != 2 or values.shape[1] != classes or not np.isfinite(values).all()
+            or (values < 0).any() or (values > 1).any()):
+        raise TrainingContractError("Independent probabilities must be finite and bounded.")
+    totals = values.sum(axis=1, keepdims=True)
+    if not np.isfinite(totals).all() or (totals <= 0).any():
+        raise TrainingContractError("Independent probabilities contain a zero-sum row.")
+    return values / totals
+
+
+class OneVsRestLightGBM:
+    """Five binary LightGBM models with normalized common-interface probabilities."""
+
+    def __init__(self, config: ProjectConfig, classes: int = 5):
+        self.config = config
+        self.classes_ = np.arange(classes)
+        self.estimators_: list[Any] = []
+
+    def fit(self, features: pd.DataFrame, targets: Any) -> OneVsRestLightGBM:
+        y = np.asarray(targets)
+        self.feature_names_in_ = np.asarray(features.columns, dtype=object)
+        self.n_features_in_ = len(self.feature_names_in_)
+        self.estimators_ = []
+        for index in self.classes_:
+            binary = (y == index).astype(int)
+            if set(np.unique(binary)) != {0, 1}:
+                raise TrainingContractError(f"One-vs-rest training lacks both classes for band {index}.")
+            estimator = _lightgbm_binary_estimator(self.config)
+            estimator.fit(features, binary)
+            self.estimators_.append(estimator)
+        return self
+
+    def predict_independent_proba(self, features: pd.DataFrame) -> np.ndarray:
+        if len(self.estimators_) != len(self.classes_):
+            raise TrainingContractError("One-vs-rest classifier is not fitted.")
+        probabilities = np.column_stack([
+            estimator.predict_proba(features)[:, 1] for estimator in self.estimators_
+        ])
+        _normalize_probabilities(probabilities)
+        return probabilities
+
+    def predict_proba(self, features: pd.DataFrame) -> np.ndarray:
+        return _normalize_probabilities(self.predict_independent_proba(features))
+
+    def get_params(self, deep: bool = True) -> dict[str, Any]:
+        return {
+            "strategy": "one-vs-rest", "base_family": "lightgbm", "classes": len(self.classes_),
+            "n_estimators": 100, "learning_rate": 0.1, "num_leaves": 31,
+            "random_state": self.config.random_seed, "n_jobs": self.config.runtime.worker_threads,
+        }
+
+
+class OneVsRestCalibrator:
+    """Frozen sigmoid calibrators for each binary one-vs-rest model."""
+
+    def __init__(self, classifier: OneVsRestLightGBM):
+        self.classifier = classifier
+        self.classes_ = classifier.classes_
+        self.calibrators_: list[Any] = []
+        self.feature_names_in_ = getattr(classifier, "feature_names_in_", None)
+        self.n_features_in_ = getattr(classifier, "n_features_in_", None)
+
+    def fit(self, features: pd.DataFrame, targets: Any) -> OneVsRestCalibrator:
+        y = np.asarray(targets)
+        indices = np.arange(len(features))
+        self.calibrators_ = []
+        for index, estimator in zip(self.classes_, self.classifier.estimators_, strict=True):
+            binary = (y == index).astype(int)
+            if set(np.unique(binary)) != {0, 1}:
+                raise TrainingContractError(f"One-vs-rest calibration lacks both classes for band {index}.")
+            calibrator = CalibratedClassifierCV(
+                FrozenEstimator(estimator), method="sigmoid", cv=[(indices, indices)], ensemble=False,
+            ).fit(features, binary)
+            self.calibrators_.append(calibrator)
+        return self
+
+    def predict_independent_proba(self, features: pd.DataFrame) -> np.ndarray:
+        if len(self.calibrators_) != len(self.classes_):
+            raise TrainingContractError("One-vs-rest calibrator is not fitted.")
+        probabilities = np.column_stack([
+            calibrator.predict_proba(features)[:, 1] for calibrator in self.calibrators_
+        ])
+        _normalize_probabilities(probabilities)
+        return probabilities
+
+    def predict_proba(self, features: pd.DataFrame) -> np.ndarray:
+        return _normalize_probabilities(self.predict_independent_proba(features))
+
+    def get_params(self, deep: bool = True) -> dict[str, Any]:
+        return {"strategy": "one-vs-rest", "method": "sigmoid", "classes": len(self.classes_)}
+
+
 def _json_default(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
@@ -157,13 +266,19 @@ def _write_json(path: Path, data: Any) -> None:
 def _resolved_parameters(estimator: Any) -> dict[str, Any]:
     """Return JSON-safe resolved parameters without serializing estimator objects."""
     parameters: dict[str, Any] = {}
-    for key, value in estimator.get_params(deep=True).items():
+    resolved = (estimator.get_all_params() if hasattr(estimator, "get_all_params")
+                else estimator.get_params(deep=True))
+    for key, value in resolved.items():
         if value is None or isinstance(value, str | int | float | bool):
             parameters[key] = value
         elif isinstance(value, np.generic):
             parameters[key] = value.item()
         else:
             parameters[key] = repr(value)
+    if hasattr(estimator, "get_booster"):
+        parameters["fitted_booster_config"] = json.loads(estimator.get_booster().save_config())
+    if hasattr(estimator, "booster_"):
+        parameters["fitted_booster_parameters"] = estimator.booster_.params
     return parameters
 
 
@@ -177,6 +292,7 @@ def _target_frame(frame: pd.DataFrame, config: ProjectConfig) -> pd.DataFrame:
     regression = raw.clip(lower=0, upper=config.targets.regression_cpl_cap_pawns)
     output[LOG_TARGET_COLUMN] = np.log1p(regression)
     labels = np.full(len(output), -1, dtype=int)
+    memberships = np.zeros(len(output), dtype=int)
     for index, band in enumerate(config.targets.bands):
         mask = np.ones(len(output), dtype=bool)
         if band.minimum is not None:
@@ -184,7 +300,8 @@ def _target_frame(frame: pd.DataFrame, config: ProjectConfig) -> pd.DataFrame:
         if band.maximum is not None:
             mask &= raw.to_numpy() < band.maximum
         labels[mask] = index
-    if (labels < 0).any():
+        memberships += mask
+    if (memberships != 1).any():
         raise TrainingContractError("CPL band definitions did not assign every row exactly once.")
     output[CLASS_COLUMN] = labels
     return output
@@ -269,7 +386,7 @@ def _require_classes(frame: pd.DataFrame, config: ProjectConfig) -> None:
 def _metrics(
     y_log: np.ndarray, raw_cpl: np.ndarray, predicted_log: np.ndarray, cap: float
 ) -> dict[str, float]:
-    predicted_cpl = np.clip(np.expm1(predicted_log), 0, cap)
+    predicted_cpl = np.expm1(np.clip(predicted_log, 0, np.log1p(cap)))
     actual_cpl = np.clip(raw_cpl, 0, cap)
     return {
         "log_mae": float(mean_absolute_error(y_log, predicted_log)),
@@ -281,14 +398,13 @@ def _metrics(
     }
 
 
-def _classification_metrics(y: np.ndarray, probabilities: np.ndarray, names: list[str]) -> tuple[dict[str, Any], pd.DataFrame]:
+def _band_metrics(y: np.ndarray, probabilities: np.ndarray, names: list[str]) -> pd.DataFrame:
+    """Per-band metrics that remain meaningful for independent binary scores."""
+    if np.shape(probabilities) != (len(y), len(names)):
+        raise TrainingContractError("Classification probabilities have an invalid shape.")
+    if not np.isfinite(probabilities).all() or (probabilities < 0).any() or (probabilities > 1).any():
+        raise TrainingContractError("Classification probabilities must be finite and bounded.")
     predicted = probabilities.argmax(axis=1)
-    result: dict[str, Any] = {
-        "log_loss": float(log_loss(y, probabilities, labels=np.arange(len(names)))),
-        "accuracy": float(accuracy_score(y, predicted)),
-        "macro_f1": float(f1_score(y, predicted, average="macro", zero_division=0)),
-        "confusion_matrix": confusion_matrix(y, predicted, labels=np.arange(len(names))).tolist(),
-    }
     rows: list[dict[str, Any]] = []
     precision, recall, f1, support = precision_recall_fscore_support(
         y, predicted, labels=np.arange(len(names)), zero_division=0
@@ -300,15 +416,28 @@ def _classification_metrics(y: np.ndarray, probabilities: np.ndarray, names: lis
             "f1": float(f1[index]), "support": int(support[index]),
             "brier": float(brier_score_loss(binary, probabilities[:, index])),
         }
-        try:
+        if len(np.unique(binary)) == 2:
             row["roc_auc"] = float(roc_auc_score(binary, probabilities[:, index]))
             row["average_precision"] = float(average_precision_score(binary, probabilities[:, index]))
-        except ValueError as exc:
+        else:
             row["roc_auc"] = None
             row["average_precision"] = None
-            row["undefined_reason"] = str(exc)
+            row["undefined_reason"] = "Test partition lacks positive or negative examples for this band."
         rows.append(row)
-    return result, pd.DataFrame(rows)
+    return pd.DataFrame(rows)
+
+
+def _classification_metrics(y: np.ndarray, probabilities: np.ndarray, names: list[str]) -> tuple[dict[str, Any], pd.DataFrame]:
+    if not np.allclose(probabilities.sum(axis=1), 1.0):
+        raise TrainingContractError("Common-interface probabilities must sum to one.")
+    predicted = probabilities.argmax(axis=1)
+    result: dict[str, Any] = {
+        "log_loss": float(log_loss(y, probabilities, labels=np.arange(len(names)))),
+        "accuracy": float(accuracy_score(y, predicted)),
+        "macro_f1": float(f1_score(y, predicted, labels=np.arange(len(names)), average="macro", zero_division=0)),
+        "confusion_matrix": confusion_matrix(y, predicted, labels=np.arange(len(names))).tolist(),
+    }
+    return result, _band_metrics(y, probabilities, names)
 
 
 def _calibration_data(y: np.ndarray, probabilities: np.ndarray, names: list[str], kind: str) -> pd.DataFrame:
@@ -343,26 +472,75 @@ def load_model_run(directory: Path) -> tuple[Any, Any, Any, list[str], list[str]
     if completion.get("status") != "complete":
         raise TrainingContractError("Model run is not complete.")
     manifest = json.loads((directory / "artifact_manifest.json").read_text(encoding="utf-8"))
+    required = {"completion.json", "training_config.json", "feature_columns.csv", "class_order.json",
+                "regression_model.joblib", "classification_raw_model.joblib",
+                "classification_calibrated_model.joblib"}
+    if not isinstance(manifest, dict) or not required.issubset(manifest):
+        raise TrainingContractError("Model run artifact manifest is incomplete.")
+    if any(Path(name).name != name or '/' in name or '\\' in name for name in manifest):
+        raise TrainingContractError("Model run artifact manifest contains an invalid path.")
     if any(not (directory / name).is_file() or sha256_file(directory / name) != digest for name, digest in manifest.items()):
         raise TrainingContractError("Model run artifact is missing or corrupt.")
     features = pd.read_csv(directory / "feature_columns.csv")["column"].tolist()
     classes = json.loads((directory / "class_order.json").read_text(encoding="utf-8"))
-    return (
+    models = (
         joblib.load(directory / "regression_model.joblib"),
         joblib.load(directory / "classification_raw_model.joblib"),
         joblib.load(directory / "classification_calibrated_model.joblib"),
         features, classes,
     )
+    if not features or len(features) != len(set(features)) or len(classes) != 5 or len(set(classes)) != 5:
+        raise TrainingContractError("Invalid feature or class order.")
+    for model in models[:3]:
+        fitted = model
+        fitted_names = None
+        while fitted is not None:
+            fitted_names = getattr(fitted, "feature_names_in_", None)
+            if fitted_names is None:
+                fitted_names = getattr(fitted, "feature_names_", None)
+            if fitted_names is not None:
+                break
+            fitted = getattr(fitted, "estimator", None)
+        # CatBoost retains native feature_names_ across joblib reload but resets
+        # its sklearn n_features_in_ attribute to zero; use the native schema.
+        if fitted_names is None and getattr(model, "n_features_in_", len(features)) != len(features):
+            raise TrainingContractError("Saved model feature count disagrees with manifest.")
+        if fitted_names is not None and list(fitted_names) != features:
+            raise TrainingContractError("Saved model feature order disagrees with manifest.")
+    for model in models[1:3]:
+        if list(model.classes_) != list(range(len(classes))):
+            raise TrainingContractError("Saved model class columns disagree with manifest.")
+    return models
+
+
+def _numeric_features(features: pd.DataFrame) -> pd.DataFrame:
+    values = features.apply(pd.to_numeric, errors="coerce")
+    if (values.isna() & features.notna()).any().any():
+        raise TrainingContractError("Prediction features contain nonnumeric values.")
+    if np.isinf(values.to_numpy(dtype=float)).any():
+        raise TrainingContractError("Prediction features contain infinite values.")
+    return values
+
+
+def _check_predictions(regression: np.ndarray, probabilities: np.ndarray, rows: int, classes: int) -> None:
+    if (np.shape(regression) != (rows,) or np.shape(probabilities) != (rows, classes)
+            or not np.isfinite(regression).all() or not np.isfinite(probabilities).all()):
+        raise TrainingContractError("Model produced nonfinite predictions or an invalid output shape.")
+    if ((probabilities < 0).any() or (probabilities > 1).any()
+            or not np.allclose(probabilities.sum(axis=1), 1.0)):
+        raise TrainingContractError("Model probabilities must be bounded and sum to one.")
 
 
 def predict_run(directory: Path, features: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    regression, _, calibrated, columns, _ = load_model_run(directory)
+    regression, _, calibrated, columns, classes = load_model_run(directory)
     if features.columns.tolist() != columns:
         raise TrainingContractError("Prediction features must match saved training order exactly.")
-    values = features.apply(pd.to_numeric, errors="coerce")
-    if np.isinf(values.to_numpy(dtype=float)).any():
-        raise TrainingContractError("Prediction features contain infinite values.")
-    return regression.predict(values), calibrated.predict_proba(values)
+    values = _numeric_features(features)
+    metadata = json.loads((directory / "training_config.json").read_text(encoding="utf-8"))
+    with threadpool_limits(limits=metadata.get("runtime", {}).get("worker_threads", 8)):
+        predicted, probabilities = regression.predict(values), calibrated.predict_proba(values)
+    _check_predictions(predicted, probabilities, len(values), len(classes))
+    return predicted, probabilities
 
 
 def _latency_ms(regressor: Any, calibrator: Any, row: pd.DataFrame) -> dict[str, float]:
@@ -412,47 +590,135 @@ def _peak_memory_bytes() -> int | None:
         ]
     counters = ProcessMemoryCountersEx()
     counters.cb = ctypes.sizeof(counters)
-    success = ctypes.WinDLL("psapi").GetProcessMemoryInfo(
-        ctypes.WinDLL("kernel32").GetCurrentProcess(), ctypes.byref(counters), counters.cb
-    )
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+    psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+    success = psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
     return int(counters.peak_working_set_size) if success else None
+
+
+@dataclass
+class PreparedTraining:
+    frame: pd.DataFrame
+    predictors: list[str]
+    identities: dict[str, Any]
+
+
+def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path | None = None) -> PreparedTraining:
+    validate_config(config)
+    frame = load_checkpoint(checkpoint, config)
+    predictors = _load_predictors(checkpoint, frame)
+    frame[predictors] = _numeric_features(frame[predictors])
+    frame = assign_splits(_target_frame(frame, config), config, split_file)
+    _require_classes(frame, config)
+    checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
+    identities = {
+        "checkpoint": {"path": str(checkpoint.resolve()),
+                       "sha256": checkpoint_metadata["checkpoint_sha256"],
+                       "extraction_fingerprint": checkpoint_metadata["extraction_fingerprint"]},
+        "feature_order": fingerprint({"columns": predictors}),
+        "target": fingerprint(asdict(config.targets)),
+        "split": fingerprint({"games": frame[["game_id", SPLIT_COLUMN]].drop_duplicates()
+                              .sort_values("game_id").to_dict("records")}),
+    }
+    return PreparedTraining(frame, predictors, identities)
+
+
+def prepare_classification_strategy_training(
+    checkpoint: Path, config: ProjectConfig, outer_split_file: Path,
+    *, inner_counts: tuple[int, int, int] = INNER_SPLIT_COUNTS,
+) -> tuple[PreparedTraining, pd.DataFrame]:
+    """Create a deterministic, game-disjoint inner screen from outer training games only."""
+    outer = prepare_training(checkpoint, config, outer_split_file)
+    if any(count <= 0 for count in inner_counts):
+        raise TrainingContractError("Inner strategy split counts must be positive.")
+    outer_games = outer.frame[["game_id", SPLIT_COLUMN]].drop_duplicates()
+    train_games = sorted(outer_games.loc[outer_games[SPLIT_COLUMN] == "train", "game_id"])
+    if len(train_games) != sum(inner_counts):
+        raise TrainingContractError(
+            f"Outer training partition has {len(train_games)} games; strategy screening requires {sum(inner_counts)}."
+        )
+    shuffled = np.random.default_rng(INNER_SPLIT_SEED).permutation(train_games)
+    assignments = np.repeat(SPLITS, inner_counts)
+    inner = pd.DataFrame({"game_id": shuffled, SPLIT_COLUMN: assignments})
+    frame = outer.frame.loc[outer.frame[SPLIT_COLUMN] == "train"].drop(columns=SPLIT_COLUMN)
+    frame = frame.merge(inner, on="game_id", how="left", validate="many_to_one")
+    if frame[SPLIT_COLUMN].isna().any():
+        raise TrainingContractError("Inner strategy split left a training row unassigned.")
+    _require_classes(frame, config)
+    identities = {
+        **outer.identities,
+        "outer_split": outer.identities["split"],
+        "split": fingerprint({"games": inner.sort_values("game_id").to_dict("records")}),
+        "strategy_screening": {
+            "inner_seed": INNER_SPLIT_SEED,
+            "inner_counts": dict(zip(SPLITS, inner_counts)),
+            "outer_holdouts": ["calibration", "test"],
+        },
+    }
+    return PreparedTraining(frame, outer.predictors, identities), outer_games
+
+
+def calibrate_classifier(classifier: Any, features: pd.DataFrame, y: Any) -> Any:
+    # A frozen estimator never refits. One explicit partition predicts every
+    # calibration row once, without imposing an irrelevant five-fold minimum.
+    indices = np.arange(len(features))
+    return CalibratedClassifierCV(
+        FrozenEstimator(classifier), method="sigmoid", cv=[(indices, indices)], ensemble=False,
+    ).fit(features, y)
 
 
 def train_checkpoint(
     checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None,
-    model_family: str | None = None,
+    model_family: str | None = None, classification_strategy: str | None = None,
+    _prepared: PreparedTraining | None = None,
 ) -> Path:
-    """Train and atomically save a timestamped, self-verifying model run."""
+    started = time.monotonic()
+    prepared = _prepared or prepare_training(checkpoint.resolve(), config, split_file)
+    with threadpool_limits(limits=config.runtime.worker_threads), warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always")
+        return _train_prepared(
+            checkpoint, config, prepared, model_family, classification_strategy, started, captured,
+        )
+
+
+def _train_prepared(
+    checkpoint: Path, config: ProjectConfig, prepared: PreparedTraining,
+    model_family: str | None, classification_strategy: str | None, started: float, all_warnings: list,
+) -> Path:
+    """Train and atomically save one run from previously validated data."""
     checkpoint = checkpoint.resolve()
-    try:
-        frame = load_checkpoint(checkpoint, config)
-    except CheckpointCompatibilityError as exc:
-        raise TrainingContractError(str(exc)) from exc
-    predictors = _load_predictors(checkpoint, frame)
-    frame = _target_frame(frame, config)
-    frame = assign_splits(frame, config, split_file)
-    _require_classes(frame, config)
+    frame, predictors = prepared.frame, prepared.predictors
     names = [band.name for band in config.targets.bands]
     family = model_family or config.model.family
+    strategy = classification_strategy or config.model.classification_strategy
     if family not in MODEL_FAMILIES:
         raise TrainingContractError(f"Unsupported baseline model family: {family}")
+    if strategy not in CLASSIFICATION_STRATEGIES:
+        raise TrainingContractError(f"Unsupported classification strategy: {strategy}")
+    if strategy == "one-vs-rest" and family != "lightgbm":
+        raise TrainingContractError("One-vs-rest is currently supported only for lightgbm.")
     root = config.paths.model_runs_dir
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
-    family_slug = family.replace("-", "_")
+    family_slug = family.replace("-", "_") + ("_one_vs_rest" if strategy == "one-vs-rest" else "")
     final = root / f"{stamp}__{family_slug}"
     suffix = 2
     while final.exists():
         final = root / f"{stamp}__{family_slug}_{suffix}"
         suffix += 1
     temporary = Path(tempfile.mkdtemp(prefix=".training-", dir=root))
-    started = time.monotonic()
     try:
         train = frame.loc[frame[SPLIT_COLUMN] == "train"]
         calibration = frame.loc[frame[SPLIT_COLUMN] == "calibration"]
         test = frame.loc[frame[SPLIT_COLUMN] == "test"]
         X_train, X_calibration, X_test = train[predictors], calibration[predictors], test[predictors]
         regressor, classifier, preset = build_estimators(family, config)
+        if strategy == "one-vs-rest":
+            classifier = OneVsRestLightGBM(config, classes=len(names))
+            preset = {**preset, "classification_strategy": strategy, "binary_objective": "binary"}
         timings: dict[str, float] = {}
         with threadpool_limits(limits=config.runtime.worker_threads):
             with warnings.catch_warnings(record=True) as captured:
@@ -465,19 +731,26 @@ def train_checkpoint(
                 timings["classification_fit_seconds"] = time.monotonic() - stage
             warning_messages = [str(item.message) for item in captured]
             stage = time.monotonic()
-            calibrator = CalibratedClassifierCV(FrozenEstimator(classifier), method="sigmoid").fit(
-                X_calibration, calibration[CLASS_COLUMN]
+            calibrator = (
+                OneVsRestCalibrator(classifier).fit(X_calibration, calibration[CLASS_COLUMN])
+                if strategy == "one-vs-rest"
+                else calibrate_classifier(classifier, X_calibration, calibration[CLASS_COLUMN])
             )
             timings["calibration_fit_seconds"] = time.monotonic() - stage
         stage = time.monotonic()
         regression_prediction = regressor.predict(X_test)
         raw_probability = classifier.predict_proba(X_test)
         calibrated_probability = calibrator.predict_proba(X_test)
-        timings["evaluation_seconds"] = time.monotonic() - stage
-        if not np.isfinite(regression_prediction).all() or not np.isfinite(raw_probability).all() or not np.isfinite(calibrated_probability).all():
-            raise TrainingContractError("Model produced nonfinite predictions.")
-        if not np.allclose(calibrated_probability.sum(axis=1), 1.0):
-            raise TrainingContractError("Calibrated probabilities do not sum to one.")
+        raw_independent = (
+            classifier.predict_independent_proba(X_test) if strategy == "one-vs-rest" else None
+        )
+        calibrated_independent = (
+            calibrator.predict_independent_proba(X_test) if strategy == "one-vs-rest" else None
+        )
+        for estimator, probability in ((classifier, raw_probability), (calibrator, calibrated_probability)):
+            if list(estimator.classes_) != list(range(len(names))):
+                raise TrainingContractError("Estimator probability class order is invalid.")
+            _check_predictions(regression_prediction, probability, len(X_test), len(names))
         regression_metrics = _metrics(
             test[LOG_TARGET_COLUMN].to_numpy(),
             test["raw_cpl"].to_numpy(),
@@ -486,10 +759,17 @@ def train_checkpoint(
         )
         raw_metrics, raw_band_metrics = _classification_metrics(test[CLASS_COLUMN].to_numpy(), raw_probability, names)
         calibrated_metrics, calibrated_band_metrics = _classification_metrics(test[CLASS_COLUMN].to_numpy(), calibrated_probability, names)
+        independent_band_metrics: dict[str, pd.DataFrame] = {}
+        if raw_independent is not None and calibrated_independent is not None:
+            independent_band_metrics = {
+                "raw": _band_metrics(test[CLASS_COLUMN].to_numpy(), raw_independent, names),
+                "calibrated": _band_metrics(test[CLASS_COLUMN].to_numpy(), calibrated_independent, names),
+            }
         calibration_data = pd.concat([
             _calibration_data(test[CLASS_COLUMN].to_numpy(), raw_probability, names, "raw"),
             _calibration_data(test[CLASS_COLUMN].to_numpy(), calibrated_probability, names, "calibrated"),
         ], ignore_index=True)
+        timings["evaluation_seconds"] = time.monotonic() - stage
         pd.DataFrame({"column": predictors}).to_csv(temporary / "feature_columns.csv", index=False)
         frame[["game_id", SPLIT_COLUMN]].drop_duplicates().sort_values("game_id").to_csv(temporary / "split_game_ids.csv", index=False)
         _write_json(temporary / "class_order.json", names)
@@ -502,54 +782,136 @@ def train_checkpoint(
         _write_json(temporary / "classification_metrics.json", {"raw": raw_metrics, "calibrated": calibrated_metrics})
         raw_band_metrics.assign(probability_type="raw").to_csv(temporary / "classification_band_metrics.csv", index=False)
         calibrated_band_metrics.assign(probability_type="calibrated").to_csv(temporary / "classification_band_metrics_calibrated.csv", index=False)
+        for kind, metrics in independent_band_metrics.items():
+            metrics.assign(probability_type=f"{kind}_independent").to_csv(
+                temporary / f"classification_band_metrics_{kind}_independent.csv", index=False,
+            )
         calibration_data.to_csv(temporary / "calibration_curve_test.csv", index=False)
         _plot_calibration(calibration_data, temporary / "calibration_curve_test.png")
         predictions = test[["game_id", "ply_number", "raw_cpl", LOG_TARGET_COLUMN, CLASS_COLUMN]].copy()
         predictions["predicted_log_cpl"] = regression_prediction
-        predictions["predicted_capped_cpl"] = np.clip(np.expm1(regression_prediction), 0, config.targets.regression_cpl_cap_pawns)
+        predictions["predicted_capped_cpl"] = np.expm1(np.clip(
+            regression_prediction, 0, np.log1p(config.targets.regression_cpl_cap_pawns)))
         for index, name in enumerate(names):
             predictions[f"raw_probability_{name}"] = raw_probability[:, index]
             predictions[f"calibrated_probability_{name}"] = calibrated_probability[:, index]
+            if raw_independent is not None and calibrated_independent is not None:
+                predictions[f"raw_independent_probability_{name}"] = raw_independent[:, index]
+                predictions[f"calibrated_independent_probability_{name}"] = calibrated_independent[:, index]
         predictions.to_csv(temporary / "held_out_predictions.csv", index=False)
         split_counts = {split: {"games": int(frame.loc[frame[SPLIT_COLUMN] == split, "game_id"].nunique()), "rows": int((frame[SPLIT_COLUMN] == split).sum()), "class_counts": frame.loc[frame[SPLIT_COLUMN] == split, CLASS_COLUMN].value_counts().sort_index().to_dict()} for split in SPLITS}
-        checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
+        from importlib.metadata import version
+        libraries = ("scikit-learn", "numpy", "pandas", "joblib", "threadpoolctl")
+        if family in {"lightgbm", "catboost", "xgboost"}:
+            libraries += (family,)
         metadata = {
             "run_version": RUN_VERSION, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "model_family": family, "checkpoint": {"path": str(checkpoint), "sha256": sha256_file(checkpoint / checkpoint_metadata["checkpoint_file"]), "extraction_fingerprint": checkpoint_metadata["extraction_fingerprint"]},
+            "model_family": family, "classification_strategy": strategy,
+            "probability_semantics": (
+                "five mutually exclusive multiclass probabilities" if strategy == "multiclass"
+                else "five independent binary scores plus row-normalized five-column common-interface probabilities"
+            ),
+            "checkpoint": prepared.identities["checkpoint"],
+            "identities": prepared.identities,
             "feature_count": len(predictors), "class_order": names, "target": {"regression_cpl_cap_pawns": config.targets.regression_cpl_cap_pawns, "bands": [asdict(band) for band in config.targets.bands]},
-            "split": asdict(config.split), "runtime": {"worker_threads": config.runtime.worker_threads, "device": config.runtime.device},
+            "split": asdict(config.split),
+            "strategy_screening": prepared.identities.get("strategy_screening"),
+            "runtime": {"worker_threads": config.runtime.worker_threads, "device": config.runtime.device},
             "preset": preset, "regression_parameters": _resolved_parameters(regressor),
             "classification_parameters": _resolved_parameters(classifier), "tuning_enabled": False,
             "sklearn_version": sklearn.__version__, "python": platform.python_version(), "split_counts": split_counts,
-            "timings": timings, "warnings": warning_messages,
-            "peak_process_working_set_bytes": _peak_memory_bytes(),
+            "library_versions": {name: version(name) for name in libraries},
+            "timings": timings,
             "feature_row_prediction_latency": _latency_ms(regressor, calibrator, X_test.iloc[[0]]),
             "model_size_bytes": {name: (temporary / name).stat().st_size for name in ("regression_model.joblib", "classification_raw_model.joblib", "classification_calibrated_model.joblib")},
-            "elapsed_seconds": time.monotonic() - started,
+            "warnings": list(dict.fromkeys(warning_messages + [str(w.message) for w in all_warnings])),
         }
         _write_json(temporary / "training_config.json", metadata)
+        joblib.dump(X_test.iloc[:10], temporary / "reload_features.joblib")
+        _write_json(temporary / "reload_expected.json", {
+            "regression": regression_prediction[:10].tolist(),
+            "probabilities": calibrated_probability[:10].tolist(),
+        })
         _write_json(temporary / "completion.json", {"status": "complete"})
         _write_json(temporary / "artifact_manifest.json", _artifact_manifest(temporary))
-        load_model_run(temporary)
+        stage = time.monotonic()
+        verification = subprocess.run(
+            [sys.executable, "-m", "chess_complexity.modeling.verify_run", str(temporary)],
+            check=True, capture_output=True, text=True,
+        )
+        metadata["fresh_process_reload"] = json.loads(verification.stdout)
+        timings["verification_seconds"] = time.monotonic() - stage
+        metadata["peak_process_working_set_bytes"] = _peak_memory_bytes()
+        metadata["elapsed_seconds"] = time.monotonic() - started
+        metadata["elapsed_scope"] = "preparation through reload verification; excludes final metadata seal and rename"
+        _write_json(temporary / "training_config.json", metadata)
+        _write_json(temporary / "artifact_manifest.json", _artifact_manifest(temporary))
         temporary.replace(final)
     except Exception as exc:
         _write_json(temporary / "completion.json", {"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
-        failed = root / f"{stamp}__{family_slug}_failed"
+        failed = root / f"{stamp}_{uuid.uuid4().hex[:8]}__{family_slug}_failed"
         temporary.replace(failed)
         raise
     return final
 
 
 def _baseline_worker(
-    checkpoint: Path, config: ProjectConfig, split_file: Path | None, family: str, result: Any
+    checkpoint: Path, config: ProjectConfig, prepared_file: Path, family: str, result: Any
 ) -> None:
     """Run one baseline in an isolated process so its peak memory is attributable."""
     try:
+        from chess_complexity.run_jobs import own_child_processes
+        _job_handle = own_child_processes()  # Reap the reload subprocess on deadline termination.
         result.put({"status": "complete", "run": str(train_checkpoint(
-            checkpoint, config, split_file=split_file, model_family=family
-        ))})
+            checkpoint, config, model_family=family, _prepared=joblib.load(prepared_file),
+        )), "peak_process_working_set_bytes": _peak_memory_bytes()})
     except Exception as exc:  # noqa: BLE001 - return third-party errors to the suite report.
         result.put({"status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+
+
+def _prepare_worker(checkpoint: Path, config: ProjectConfig, split_file: Path | None,
+                    suite: Path, result: Any) -> None:
+    try:
+        prepared = prepare_training(checkpoint, config, split_file)
+        prepared.frame[["game_id", SPLIT_COLUMN]].drop_duplicates().sort_values("game_id").to_csv(
+            suite / "split_game_ids.csv", index=False,
+        )
+        joblib.dump(prepared, suite / "prepared.joblib")
+        result.put({"status": "complete", "identities": prepared.identities})
+    except Exception as exc:  # noqa: BLE001 - isolated stage failures belong in the report.
+        result.put({"status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+
+
+def _run_worker(target: Any, args: tuple, deadline: float) -> dict[str, Any]:
+    if time.monotonic() >= deadline:
+        return {"status": "unstarted", "reason": "suite time budget exhausted"}
+    context = multiprocessing.get_context("spawn")
+    result = context.Queue()
+    worker = context.Process(target=target, args=(*args, result))
+    started = time.monotonic()
+    try:
+        worker.start()
+        worker.join(max(0, deadline - time.monotonic()))
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(5)
+            if worker.is_alive():
+                worker.kill()
+                worker.join(5)
+            return {"status": "timed_out", "reason": "suite time budget exhausted"}
+        if worker.exitcode != 0:
+            return {"status": "failed", "reason": f"Worker exited with code {worker.exitcode}"}
+        outcome = result.get(timeout=0.2)
+        outcome["worker_elapsed_seconds"] = time.monotonic() - started
+        return outcome
+    except Exception as exc:  # noqa: BLE001 - include spawn/queue/native worker failures.
+        return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
+    finally:
+        result.close()
+        if worker.pid is not None and worker.is_alive():
+            worker.kill()
+            worker.join(5)
+        worker.close()
 
 
 def benchmark_baselines(
@@ -558,72 +920,65 @@ def benchmark_baselines(
     progress: ProgressCallback | None = None,
 ) -> tuple[Path, bool]:
     """Run sequential fixed baselines and write a descriptive, reproducible comparison."""
-    if time_budget_minutes <= 0:
+    started = time.monotonic()
+    if not math.isfinite(time_budget_minutes) or time_budget_minutes <= 0:
         raise TrainingContractError("time budget must be positive.")
     selected = tuple(dict.fromkeys(families))
     unknown = sorted(set(selected) - set(MODEL_FAMILIES))
     if not selected or unknown:
         raise TrainingContractError("Baseline models must be nonempty supported family names.")
-    # Validate compatibility before producing any suite artifact.
-    try:
-        frame = load_checkpoint(checkpoint.resolve(), config)
-    except CheckpointCompatibilityError as exc:
-        raise TrainingContractError(str(exc)) from exc
-    _load_predictors(checkpoint.resolve(), frame)
-    assigned = assign_splits(_target_frame(frame, config), config, split_file)
-    _require_classes(assigned, config)
+    validate_config(config)
+    deadline = started + time_budget_minutes * 60
+    from chess_complexity.run_jobs import resources
+    environment = resources(config.paths.project_root)
+    environment["worker_threads"] = config.runtime.worker_threads
     root = config.paths.results_dir / "comparisons"
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
-    suite = root / f"{stamp}__cpu_baselines"
+    suite = root / f"{stamp}_{uuid.uuid4().hex[:8]}__cpu_baselines"
     suite.mkdir()
-    # Persist one exact split assignment for all workers; release the large parent frames.
-    split_file = suite / "split_game_ids.csv"
-    assigned[["game_id", SPLIT_COLUMN]].drop_duplicates().sort_values("game_id").to_csv(
-        split_file, index=False,
-    )
-    del frame, assigned
-    started = time.monotonic()
-    deadline = started + time_budget_minutes * 60
+    preparation = _run_worker(_prepare_worker, (checkpoint.resolve(), config, split_file, suite), deadline)
+    identities = preparation.get("identities")
     records: list[dict[str, Any]] = []
     band_records: list[dict[str, Any]] = []
     completed: list[str] = []
+    curve_records: list[dict[str, Any]] = []
     status = "complete"
     for family in selected:
         if progress:
             progress({"phase": "benchmark_family", "family": family,
                       "completed_families": len(completed), "total_families": len(selected),
                       "comparison": str(suite)})
-        if time.monotonic() >= deadline:
-            records.append({"model_family": family, "status": "unstarted", "reason": "suite time budget exhausted"})
+        if preparation["status"] != "complete":
+            records.append({"model_family": family, "status": "unstarted",
+                            "reason": "Preparation did not complete: " + preparation.get("reason", "unknown")})
             status = "incomplete"
             continue
-        result: Any = multiprocessing.get_context("spawn").Queue()
-        worker = multiprocessing.get_context("spawn").Process(
-            target=_baseline_worker, args=(checkpoint, config, split_file, family, result)
-        )
-        worker.start()
-        worker.join(max(0, deadline - time.monotonic()))
-        if worker.is_alive():
-            worker.terminate()
-            worker.join()
-            records.append({"model_family": family, "status": "timed_out", "reason": "suite time budget exhausted"})
-            status = "incomplete"
-            result.close()
-            worker.close()
-            continue
+        outcome = _run_worker(_baseline_worker,
+                              (checkpoint, config, suite / "prepared.joblib", family), deadline)
         try:
-            outcome = result.get(timeout=1)
             if outcome["status"] != "complete":
-                raise TrainingContractError(outcome["reason"])
+                records.append({"model_family": family, **outcome})
+                status = "incomplete"
+                continue
             run = Path(outcome["run"])
             metadata = json.loads((run / "training_config.json").read_text(encoding="utf-8"))
+            if metadata["identities"] != identities:
+                raise TrainingContractError("Family checkpoint, split, feature or target identities differ.")
             classification = json.loads((run / "classification_metrics.json").read_text(encoding="utf-8"))
             regression = json.loads((run / "regression_metrics.json").read_text(encoding="utf-8"))
             record = {
                 "model_family": family, "status": "complete", "model_run": str(run),
-                "elapsed_seconds": metadata["elapsed_seconds"], **regression,
+                "elapsed_seconds": outcome["worker_elapsed_seconds"], **regression,
+                "peak_process_working_set_bytes": outcome["peak_process_working_set_bytes"],
+                **metadata["timings"], **metadata["feature_row_prediction_latency"],
+                "warnings": " | ".join(metadata["warnings"]),
+                "feature_order_identity": identities["feature_order"],
+                "split_identity": identities["split"], "target_identity": identities["target"],
+                "checkpoint_identity": identities["checkpoint"]["sha256"],
                 "raw_log_loss": classification["raw"]["log_loss"],
+                "raw_accuracy": classification["raw"]["accuracy"],
+                "raw_macro_f1": classification["raw"]["macro_f1"],
                 "calibrated_log_loss": classification["calibrated"]["log_loss"],
                 "calibrated_accuracy": classification["calibrated"]["accuracy"],
                 "calibrated_macro_f1": classification["calibrated"]["macro_f1"],
@@ -632,29 +987,170 @@ def benchmark_baselines(
                 "prediction_p95_ms": metadata["feature_row_prediction_latency"]["classification_p95_ms"],
             }
             records.append(record)
-            bands = pd.read_csv(run / "classification_band_metrics_calibrated.csv")
-            band_records.extend(bands.assign(model_family=family).to_dict("records"))
+            for filename in ("classification_band_metrics.csv", "classification_band_metrics_calibrated.csv"):
+                bands = pd.read_csv(run / filename)
+                band_records.extend(bands.assign(model_family=family).to_dict("records"))
+            curves = pd.read_csv(run / "calibration_curve_test.csv")
+            curve_records.extend(curves.assign(model_family=family).to_dict("records"))
             completed.append(family)
-        except (TrainingContractError, OSError, queue.Empty, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - malformed artifacts fail only their family.
             records.append({"model_family": family, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
             status = "incomplete"
         finally:
-            result.close()
-            worker.close()
-        pd.DataFrame(records).to_csv(suite / "baseline_comparison.csv", index=False)
+            pd.DataFrame(records).to_csv(suite / "baseline_comparison.csv", index=False)
     comparison = pd.DataFrame(records)
     comparison.to_csv(suite / "baseline_comparison.csv", index=False)
     pd.DataFrame(band_records).to_csv(suite / "baseline_band_comparison.csv", index=False)
-    lines = ["# CPU baseline comparison", "", "Descriptive smoke evidence only; it does not select a winning model.", "", _markdown_table(comparison)]
+    pd.DataFrame(curve_records).to_csv(suite / "baseline_calibration_curves.csv", index=False)
+    (suite / "baseline_band_comparison.md").write_text(_markdown_table(pd.DataFrame(band_records)), encoding="utf-8")
+    lines = ["# CPU baseline comparison", "", "Descriptive evidence only; it does not select a winning model.", "", _markdown_table(comparison)]
     (suite / "baseline_comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    disk = shutil.disk_usage(config.paths.project_root)
     _write_json(suite / "suite_metadata.json", {
         "status": status, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "checkpoint": str(checkpoint.resolve()), "split_file": str(split_file.resolve()) if split_file else None,
+        "checkpoint": str(checkpoint.resolve()), "split_file": str(suite / "split_game_ids.csv"),
+        "identities": identities, "preparation": preparation,
         "families": list(selected), "completed_families": completed, "time_budget_minutes": time_budget_minutes,
         "elapsed_seconds": time.monotonic() - started,
-        "environment": {"cpu_count": __import__("os").cpu_count(), "free_storage_bytes": disk.free,
-                        "worker_threads": config.runtime.worker_threads, "device": config.runtime.device,
-                        "python": platform.python_version()},
+        "environment": environment,
+    })
+    return suite, status == "complete"
+
+
+def _strategy_prepare_worker(
+    checkpoint: Path, config: ProjectConfig, outer_split_file: Path, suite: Path, result: Any,
+) -> None:
+    try:
+        prepared, outer_games = prepare_classification_strategy_training(
+            checkpoint, config, outer_split_file,
+        )
+        outer_games.sort_values("game_id").to_csv(suite / "outer_split_game_ids.csv", index=False)
+        prepared.frame[["game_id", SPLIT_COLUMN]].drop_duplicates().sort_values("game_id").to_csv(
+            suite / "inner_split_game_ids.csv", index=False,
+        )
+        joblib.dump(prepared, suite / "prepared.joblib")
+        result.put({"status": "complete", "identities": prepared.identities})
+    except Exception as exc:  # noqa: BLE001 - report preparation errors in the suite artifact.
+        result.put({"status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+
+
+def _strategy_worker(
+    checkpoint: Path, config: ProjectConfig, prepared_file: Path, strategy: str, result: Any,
+) -> None:
+    try:
+        from chess_complexity.run_jobs import own_child_processes
+        _job_handle = own_child_processes()
+        result.put({
+            "status": "complete",
+            "run": str(train_checkpoint(
+                checkpoint, config, model_family="lightgbm", classification_strategy=strategy,
+                _prepared=joblib.load(prepared_file),
+            )),
+            "peak_process_working_set_bytes": _peak_memory_bytes(),
+        })
+    except Exception as exc:  # noqa: BLE001 - preserve a failed strategy without hiding it.
+        result.put({"status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+
+
+def benchmark_classification_strategies(
+    checkpoint: Path, config: ProjectConfig, *, outer_split_file: Path,
+    time_budget_minutes: float = 15.0, preparation_budget_minutes: float = 5.0,
+    progress: ProgressCallback | None = None,
+) -> tuple[Path, bool]:
+    """Compare LightGBM multiclass and one-vs-rest on a shared inner validation split."""
+    if (not math.isfinite(time_budget_minutes) or time_budget_minutes <= 0
+            or not math.isfinite(preparation_budget_minutes) or preparation_budget_minutes <= 0):
+        raise TrainingContractError("Strategy time budgets must be positive and finite.")
+    validate_config(config)
+    from chess_complexity.run_jobs import resources
+    root = config.paths.results_dir / "comparisons"
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
+    suite = root / f"{stamp}_{uuid.uuid4().hex[:8]}__lightgbm_classification_strategies"
+    suite.mkdir()
+    preparation = _run_worker(
+        _strategy_prepare_worker,
+        (checkpoint.resolve(), config, outer_split_file.resolve(), suite),
+        time.monotonic() + preparation_budget_minutes * 60,
+    )
+    identities = preparation.get("identities")
+    records: list[dict[str, Any]] = []
+    bands: list[dict[str, Any]] = []
+    independent_bands: list[dict[str, Any]] = []
+    curves: list[dict[str, Any]] = []
+    completed: list[str] = []
+    status = "complete"
+    for strategy in CLASSIFICATION_STRATEGIES:
+        if progress:
+            progress({
+                "phase": "benchmark_classification_strategy", "strategy": strategy,
+                "completed_strategies": len(completed), "total_strategies": len(CLASSIFICATION_STRATEGIES),
+                "comparison": str(suite),
+            })
+        if preparation["status"] != "complete":
+            records.append({"classification_strategy": strategy, "status": "unstarted",
+                            "reason": "Preparation did not complete: " + preparation.get("reason", "unknown")})
+            status = "incomplete"
+            continue
+        outcome = _run_worker(
+            _strategy_worker, (checkpoint, config, suite / "prepared.joblib", strategy),
+            time.monotonic() + time_budget_minutes * 60,
+        )
+        try:
+            if outcome["status"] != "complete":
+                records.append({"classification_strategy": strategy, **outcome})
+                status = "incomplete"
+                continue
+            run = Path(outcome["run"])
+            metadata = json.loads((run / "training_config.json").read_text(encoding="utf-8"))
+            if metadata["identities"] != identities:
+                raise TrainingContractError("Strategy checkpoint, feature, target, or inner split identities differ.")
+            metrics = json.loads((run / "classification_metrics.json").read_text(encoding="utf-8"))
+            records.append({
+                "classification_strategy": strategy, "status": "complete", "model_run": str(run),
+                "elapsed_seconds": outcome["worker_elapsed_seconds"],
+                "peak_process_working_set_bytes": outcome["peak_process_working_set_bytes"],
+                **metadata["timings"], **metadata["feature_row_prediction_latency"],
+                "raw_log_loss": metrics["raw"]["log_loss"],
+                "raw_accuracy": metrics["raw"]["accuracy"], "raw_macro_f1": metrics["raw"]["macro_f1"],
+                "calibrated_log_loss": metrics["calibrated"]["log_loss"],
+                "calibrated_accuracy": metrics["calibrated"]["accuracy"],
+                "calibrated_macro_f1": metrics["calibrated"]["macro_f1"],
+                "model_size_bytes": sum(metadata["model_size_bytes"].values()),
+                "warnings": " | ".join(metadata["warnings"]),
+                "checkpoint_identity": identities["checkpoint"]["sha256"],
+                "outer_split_identity": identities["outer_split"],
+                "inner_split_identity": identities["split"],
+            })
+            for filename in ("classification_band_metrics.csv", "classification_band_metrics_calibrated.csv"):
+                bands.extend(pd.read_csv(run / filename).assign(classification_strategy=strategy).to_dict("records"))
+            for kind in ("raw", "calibrated"):
+                path = run / f"classification_band_metrics_{kind}_independent.csv"
+                if path.is_file():
+                    independent_bands.extend(pd.read_csv(path).assign(classification_strategy=strategy).to_dict("records"))
+            curves.extend(pd.read_csv(run / "calibration_curve_test.csv").assign(classification_strategy=strategy).to_dict("records"))
+            completed.append(strategy)
+        except Exception as exc:  # noqa: BLE001 - malformed completed artifacts become failed evidence.
+            records.append({"classification_strategy": strategy, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
+            status = "incomplete"
+        finally:
+            pd.DataFrame(records).to_csv(suite / "classification_strategy_comparison.csv", index=False)
+    comparison = pd.DataFrame(records)
+    comparison.to_csv(suite / "classification_strategy_comparison.csv", index=False)
+    pd.DataFrame(bands).to_csv(suite / "classification_strategy_band_comparison.csv", index=False)
+    pd.DataFrame(independent_bands).to_csv(suite / "classification_strategy_independent_band_comparison.csv", index=False)
+    pd.DataFrame(curves).to_csv(suite / "classification_strategy_calibration_curves.csv", index=False)
+    (suite / "classification_strategy_comparison.md").write_text(
+        "# LightGBM classification strategy comparison\n\n"
+        "Descriptive inner-validation evidence only; outer calibration and test games were not used.\n\n"
+        + _markdown_table(comparison) + "\n", encoding="utf-8",
+    )
+    _write_json(suite / "suite_metadata.json", {
+        "status": status, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "checkpoint": str(checkpoint.resolve()), "outer_split_file": str(outer_split_file.resolve()),
+        "inner_split_file": str(suite / "inner_split_game_ids.csv"), "identities": identities,
+        "preparation": preparation, "strategies": list(CLASSIFICATION_STRATEGIES),
+        "completed_strategies": completed, "time_budget_minutes_per_strategy": time_budget_minutes,
+        "preparation_budget_minutes": preparation_budget_minutes,
+        "environment": {**resources(config.paths.project_root), "worker_threads": config.runtime.worker_threads},
     })
     return suite, status == "complete"

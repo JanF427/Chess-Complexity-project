@@ -4,6 +4,8 @@
 ## Features are split into "own_*" (the player to move) and "opp_*" (the opponent).
 ## Individual feature groups are toggled via the `config` dict passed to `extract_fen_features` — see FEN_FEATURES in train_move_quality_model.py.
 
+from functools import wraps
+
 import chess
 import numpy as np
 
@@ -31,12 +33,31 @@ def _fen_group_enabled(config: dict, *names: str) -> bool:
 
 
 def _board_for_turn(board: chess.Board, color: chess.Color) -> chess.Board:
+    if board.turn != color and board.is_check():
+        raise ValueError("Opponent move features are unavailable while the mover is in check.")
     move_board = board if board.turn == color else board.copy(stack=False)
     if move_board is not board:
         move_board.turn = color
+        move_board.ep_square = None
     return move_board
 
 
+def _requires_turn(function):
+    """Mark hypothetical opponent move summaries unavailable during check.
+
+    An empty board supplies only the function's no-moves output schema; its
+    numeric values are never used as measurements of the actual position.
+    """
+    @wraps(function)
+    def wrapped(board, color):
+        if board.turn != color and board.is_check():
+            shape = function(chess.Board(None), color)
+            return dict.fromkeys(shape, np.nan) if isinstance(shape, dict) else np.nan
+        return function(board, color)
+    return wrapped
+
+
+@_requires_turn
 def _legal_move_profile(board: chess.Board, color: chess.Color) -> dict:
     move_board = _board_for_turn(board, color)
     moves = list(move_board.legal_moves)
@@ -215,6 +236,7 @@ def _is_pawn_break(move_board: chess.Board, move: chess.Move, color: chess.Color
     return bool(enemy_pawn_attackers)
 
 
+@_requires_turn
 def _pawn_break_count(board: chess.Board, color: chess.Color) -> int:
     move_board = _board_for_turn(board, color)
     count = 0
@@ -300,11 +322,12 @@ def _king_escape_profile(board: chess.Board, color: chess.Color) -> dict:
         }
 
     enemy = not color
-    move_board = _board_for_turn(board, color)
+    unavailable = board.turn != color and board.is_check()
+    move_board = None if unavailable else _board_for_turn(board, color)
     legal_king_moves = 0
     legal_king_captures = 0
 
-    for move in move_board.legal_moves:
+    for move in (() if move_board is None else move_board.legal_moves):
         if move.from_square != king_square:
             continue
         file_delta = abs(chess.square_file(move.to_square) - chess.square_file(move.from_square))
@@ -326,13 +349,13 @@ def _king_escape_profile(board: chess.Board, color: chess.Color) -> dict:
             attacked_escape_squares += 1
 
     return {
-        "legal_moves": legal_king_moves,
-        "legal_captures": legal_king_captures,
-        "safe_escape_squares": legal_king_moves,
+        "legal_moves": np.nan if unavailable else legal_king_moves,
+        "legal_captures": np.nan if unavailable else legal_king_captures,
+        "safe_escape_squares": np.nan if unavailable else legal_king_moves,
         "own_occupied_escape_squares": own_occupied,
         "attacked_escape_squares": attacked_escape_squares,
-        "no_escape": float(legal_king_moves == 0),
-        "only_escape": float(legal_king_moves == 1),
+        "no_escape": np.nan if unavailable else float(legal_king_moves == 0),
+        "only_escape": np.nan if unavailable else float(legal_king_moves == 1),
     }
 
 
@@ -605,6 +628,7 @@ def _move_creates_discovered_attack(
     return True, int(sum(attacked_targets.values()))
 
 
+@_requires_turn
 def _tactical_move_profile(board: chess.Board, color: chess.Color) -> dict:
     move_board = _board_for_turn(board, color)
     checking_moves = 0
@@ -709,6 +733,7 @@ def _reply_threat_profile(board: chess.Board, color: chess.Color) -> dict:
     }
 
 
+@_requires_turn
 def _move_safety_profile(board: chess.Board, color: chess.Color) -> dict:
     move_board = _board_for_turn(board, color)
     moves = list(move_board.legal_moves)
@@ -851,6 +876,7 @@ def _second_sorted_value(values, default=np.nan):
     return sorted(values)[1]
 
 
+@_requires_turn
 def _advanced_move_profile(board: chess.Board, color: chess.Color) -> dict:
     """FEN-only capture, choice, forcing, and tactic-soundness summaries."""
     move_board = _board_for_turn(board, color)
@@ -1071,7 +1097,8 @@ def _passed_pawn_squares(board: chess.Board, color: chess.Color) -> list[chess.S
 
 
 def _passed_pawn_race_profile(board: chess.Board, color: chess.Color) -> dict:
-    move_board = _board_for_turn(board, color)
+    unavailable = board.turn != color and board.is_check()
+    move_board = None if unavailable else _board_for_turn(board, color)
     enemy = not color
     enemy_king = board.king(enemy)
     passers = _passed_pawn_squares(board, color)
@@ -1132,15 +1159,16 @@ def _passed_pawn_race_profile(board: chess.Board, color: chess.Color) -> dict:
             )
         )
 
-    promotion_moves = [move for move in move_board.legal_moves if move.promotion == chess.QUEEN]
+    promotion_moves = ([] if unavailable else
+                       [move for move in move_board.legal_moves if move.promotion == chess.QUEEN])
     promotion_with_check = sum(move_board.gives_check(move) for move in promotion_moves)
     return {
         "outside_king_square": outside_king_square,
         "unblocked": unblocked,
         "supported": supported,
         "connected": connected,
-        "immediate_promotion_moves": len(promotion_moves),
-        "promotion_with_check_moves": promotion_with_check,
+        "immediate_promotion_moves": np.nan if unavailable else len(promotion_moves),
+        "promotion_with_check_moves": np.nan if unavailable else promotion_with_check,
         "fastest_effective_promotion_moves": min(effective_moves)
         if effective_moves
         else NO_PASSED_PAWN_DISTANCE,
@@ -1264,6 +1292,8 @@ def _phase_profile(board: chess.Board) -> dict:
 ## Compute the per-ply FEN feature dict from the side-to-move perspective.
 def extract_fen_features(fen: str, config: dict) -> dict:
     board = chess.Board(fen)
+    if not board.is_valid():
+        raise ValueError("FEN describes an invalid chess position.")
     side = board.turn
     enemy = not side
     out = {}
@@ -1364,8 +1394,8 @@ def extract_fen_features(fen: str, config: dict) -> dict:
         )
 
     if _fen_group_enabled(config, "loose_hanging_material", "attacks"):
-        own_hanging = _attacked_undefended_profile(board, side)
-        opp_hanging = _attacked_undefended_profile(board, enemy)
+        own_hanging = _attacked_undefended_profile(board, enemy)
+        opp_hanging = _attacked_undefended_profile(board, side)
         out.update(
             {
                 "own_attacked_undefended_pieces": own_hanging["pieces"],
@@ -1822,6 +1852,17 @@ def extract_fen_features(fen: str, config: dict) -> dict:
             }
         )
 
+    if board.is_check():
+        # Comparisons/boolean conversions must not turn unavailable profiles into zero.
+        for name in (
+            "opp_has_mate_in_one", "own_moves_stopping_all_mate_in_one",
+            "own_only_move_stops_mate_in_one", "opp_moves_stopping_all_mate_in_one",
+            "opp_only_move_stops_mate_in_one",
+        ):
+            if name in out:
+                out[name] = np.nan
+        if "opp_in_check" in out:
+            out["opp_in_check"] = 0
     return out
 
 

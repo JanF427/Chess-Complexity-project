@@ -16,17 +16,24 @@ configuration under `configs/` and active tests under `tests/`.
 
 ## Active Commands
 
-The `chess-complexity` command currently provides configuration validation,
-result-directory initialization, and a roadmap status view. Stable command names
-are reserved for later implementation phases:
+The `chess-complexity` command provides configuration validation,
+result-directory initialization, workflow status, `extract-features`, `train`,
+`benchmark-baselines`, and `benchmark-classification-strategies`. Reserved
+commands for later phases are:
 
-- `extract-features`
-- `train`
 - `search-fens`
 - `predict-fen`
 
 Until implemented, reserved commands exit with a clear message and do not create
 analysis artifacts.
+
+Extraction and training are separate stages. A family benchmark validates and
+prepares one checkpoint in a deadline-controlled process, then runs families
+sequentially against the same saved preparation and split. The classification
+strategy benchmark uses only the outer training games to create a saved,
+game-disjoint inner train/calibration/validation split; outer calibration and
+test games remain unused. Per-run loading and feature-row prediction live in
+`modeling/training.py`; FEN inference remains future work.
 
 ## Main Scripts
 

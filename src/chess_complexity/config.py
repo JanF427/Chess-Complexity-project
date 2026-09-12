@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,12 @@ from chess_complexity.paths import ProjectPaths, find_project_root, resolve_proj
 
 class ConfigError(ValueError):
     """Raised when a project configuration is incomplete or internally inconsistent."""
+
+
+def validate_checkpoint_filename(name: str) -> None:
+    if (not name or name in {".", ".."} or any(c in name for c in '/\\:')
+            or Path(name).suffix.lower() not in {".pkl", ".pickle"}):
+        raise ConfigError("checkpoint_filename must be a plain .pkl/.pickle filename.")
 
 
 KNOWN_FEN_FEATURE_GROUPS = frozenset(
@@ -67,6 +74,7 @@ class TargetConfig:
 @dataclass(frozen=True)
 class ModelConfig:
     family: str
+    classification_strategy: str
     calibration_method: str
     regression_tuning_trials: int
     classifier_tuning_trials: int
@@ -216,6 +224,7 @@ def load_config(
         ),
         model=ModelConfig(
             family=str(model.get("family", "hist-gradient-boosting")),
+            classification_strategy=str(model.get("classification_strategy", "multiclass")),
             calibration_method=str(
                 _required(model, "calibration_method", "model")
             ),
@@ -255,6 +264,14 @@ def load_config(
 def validate_config(config: ProjectConfig, *, require_data: bool = False) -> None:
     """Validate structural invariants without loading a source dataset."""
 
+    validate_checkpoint_filename(config.features.checkpoint_filename)
+    if not all(math.isfinite(v) for v in (
+        config.targets.regression_cpl_cap_pawns, config.features.eval_mate_pawns,
+        config.features.forced_line_gap_pawns, config.model.hist_gradient_boosting_learning_rate,
+    )):
+        raise ConfigError("Numeric configuration settings must be finite.")
+    if config.runtime.device != "cpu":
+        raise ConfigError("Only CPU execution is currently supported.")
     if config.sample_games <= 0:
         raise ConfigError("data.sample_games must be positive.")
     if config.chunk_rows <= 0:
@@ -274,9 +291,9 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         config.split.test_games,
     ) <= 0:
         raise ConfigError("All game split counts must be positive.")
-    if config.split.total_games != config.sample_games:
+    if config.split.total_games > config.sample_games:
         raise ConfigError(
-            "The train, calibration, and test game counts must sum to data.sample_games."
+            "The train, calibration, and test game counts cannot exceed data.sample_games."
         )
     if config.targets.regression_cpl_cap_pawns <= 0:
         raise ConfigError("targets.regression_cpl_cap_pawns must be positive.")
@@ -288,6 +305,8 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         raise ConfigError(
             "model.family must be one of: " + ", ".join(sorted(supported_families)) + "."
         )
+    if config.model.classification_strategy not in {"multiclass", "one-vs-rest"}:
+        raise ConfigError("model.classification_strategy must be 'multiclass' or 'one-vs-rest'.")
     if config.model.calibration_method != "sigmoid":
         raise ConfigError("M1-T03 supports only model.calibration_method = 'sigmoid'.")
     if config.model.tuning_enabled:
@@ -304,11 +323,18 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         raise ConfigError(f"Unsupported runtime.log_level: {config.runtime.log_level}")
 
     names = [band.name for band in config.targets.bands]
+    if len(names) != 5:
+        raise ConfigError("Exactly five exclusive CPL bands are required.")
     if len(names) != len(set(names)):
         raise ConfigError("CPL band names must be unique.")
 
     previous_upper: float | None = None
     for index, band in enumerate(config.targets.bands):
+        if any(value is not None and not math.isfinite(value)
+               for value in (band.minimum, band.maximum)):
+            raise ConfigError("CPL bounds must be finite when specified.")
+        if index < len(names) - 1 and band.maximum is None:
+            raise ConfigError("Only the final CPL band may have no maximum.")
         if not 0 < band.decision_threshold < 1:
             raise ConfigError(
                 f"Decision threshold for {band.name} must be between 0 and 1."

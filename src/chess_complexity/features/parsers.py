@@ -60,6 +60,7 @@ def parse_eval_pawns(value, mate_pawns: float):
             return None
         return mate_pawns if mate_value > 0 else -mate_pawns
     try:
-        return float(s)
+        parsed = float(s)
+        return parsed if np.isfinite(parsed) else None
     except ValueError:
         return None

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-
 PROJECT_MARKERS = ("PROJECT.md", "PROJECT_LAYOUT.md")
 
 

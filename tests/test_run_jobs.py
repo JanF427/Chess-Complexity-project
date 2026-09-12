@@ -2,6 +2,7 @@ import json
 import multiprocessing
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -94,7 +95,7 @@ def test_checkpoint_handoff_is_exact_and_failure_prevents_benchmark(tmp_path):
         benchmark.assert_not_called()
 
 
-def test_controller_probe_survives_launcher_exit(tmp_path):
+def test_controller_probe_completes_with_workers_and_heartbeat(tmp_path):
     # Test only launch/process mechanics: no dataset processing, extraction or training.
     root = Path.cwd()
     (tmp_path / "config.toml").write_bytes((root / "configs/smoke_m1_t04a.toml").read_bytes())
@@ -125,6 +126,33 @@ def test_stage_progress_does_not_confuse_heartbeat_with_rows(tmp_path):
     state.update({"heartbeat": True})
     status = json.loads((tmp_path / "status.json").read_text())
     assert status["progress"]["completed"] == 32
+
+
+def test_actual_detached_start_survives_launcher_exit(tmp_path):
+    config_file = tmp_path / "config.toml"
+    config_file.write_bytes(Path("configs/smoke_m1_t04a.toml").read_bytes())
+    data = tmp_path / "data" / "data_higher_ELO.csv"
+    data.parent.mkdir()
+    data.write_text("probe-only placeholder")
+    code = (
+        "import sys; from pathlib import Path; from chess_complexity.run_jobs import start; "
+        "start(Path(sys.argv[1]), workers=2, minutes=1, mode='probe', project_root=Path(sys.argv[2]))"
+    )
+    launcher = subprocess.run([sys.executable, "-c", code, str(config_file), str(tmp_path)],
+                              capture_output=True, text=True, timeout=30, check=False)
+    assert launcher.returncode == 0, launcher.stdout + launcher.stderr
+    directories = list((tmp_path / "results" / "new results" / "logs" / "run_jobs").iterdir())
+    assert len(directories) == 1
+    status_file = directories[0] / "status.json"
+    initial = json.loads(status_file.read_text())
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        status = json.loads(status_file.read_text())
+        if status["status"] in {"complete", "failed"}:
+            break
+        time.sleep(.2)
+    assert status["status"] == "complete", status
+    assert status["heartbeat_at"] > initial["heartbeat_at"]
 
 
 def test_benchmark_uses_persisted_split_and_reports_completion(tmp_path):

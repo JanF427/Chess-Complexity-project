@@ -14,9 +14,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from chess_complexity.config import ProjectConfig
+from chess_complexity.config import ProjectConfig, validate_checkpoint_filename
 from chess_complexity.data.pipeline import load_game_sample, reconstruct_pre_move_positions
-from chess_complexity.features.clock import CLOCK_FEATURE_COLUMNS, add_clock_features
+from chess_complexity.features.clock import CLOCK_FEATURE_COLUMNS
 from chess_complexity.features.eval import (
     _eval_columns,
     _eval_depth_columns,
@@ -26,7 +26,7 @@ from chess_complexity.features.eval import (
 from chess_complexity.features.fen import extract_fen_features, fen_feature_group_columns
 from chess_complexity.progress import PhaseProgress, ProgressCallback
 
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
 METADATA_NAME = "checkpoint_metadata.json"
 MANIFEST_NAME = "feature_group_manifest.json"
 PREDICTOR_COLUMNS_NAME = "feature_columns.csv"
@@ -46,12 +46,26 @@ def sha256_file(path: Path) -> str:
 
 def source_identity(path: Path, schema: list[str]) -> dict[str, Any]:
     stat = path.stat()
+    digest = sha256_file(path)
+    after = path.stat()
+    if (stat.st_size, stat.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise CheckpointCompatibilityError("Source changed while hashing.")
     return {
         "path": str(path.resolve()),
-        "sha256": sha256_file(path),
+        "sha256": digest,
         "size_bytes": stat.st_size,
         "modified_ns": stat.st_mtime_ns,
         "columns": schema,
+    }
+
+
+def extractor_identity() -> dict[str, Any]:
+    from importlib.metadata import version
+    root = Path(__file__).parent
+    files = [Path(__file__), root / "data" / "pipeline.py", *sorted((root / "features").glob("*.py"))]
+    return {
+        "files": {p.relative_to(root).as_posix(): sha256_file(p) for p in files},
+        "libraries": {name: version(name) for name in ("numpy", "pandas", "python-chess", "chess")},
     }
 
 
@@ -60,6 +74,7 @@ def effective_extraction_config(
 ) -> dict[str, Any]:
     return {
         "checkpoint_version": CHECKPOINT_VERSION,
+        "extractor": extractor_identity(),
         "sample_games": config.sample_games if games is None else games,
         "sample_games_randomly": config.sample_games_randomly if random_sample is None else random_sample,
         "game_pool_random_seed": config.game_pool_random_seed,
@@ -140,7 +155,9 @@ def extract_frame(
         chunk_rows=config.chunk_rows,
         progress=progress,
     )
-    frame, summary = reconstruct_pre_move_positions(raw, progress=progress)
+    frame, summary = reconstruct_pre_move_positions(
+        raw, progress=progress, use_clock=config.features.use_clock,
+    )
     del raw
     enabled = {name: True for name in config.features.fen_feature_groups}
     manifest: dict[str, list[str]] = {"fen": []}
@@ -154,7 +171,6 @@ def extract_frame(
         frame = pd.concat([frame, pd.DataFrame(matrix, columns=manifest["fen"])], axis=1)
         del matrix
     if config.features.use_clock:
-        frame = add_clock_features(frame)
         manifest["clock"] = list(CLOCK_FEATURE_COLUMNS)
     else:
         manifest["clock"] = []
@@ -191,14 +207,20 @@ def create_checkpoint(
 ) -> Path:
     """Extract a new immutable checkpoint directory and return its path."""
 
-    frame, manifest, details = extract_frame(
-        config, games=games, random_sample=random_sample, progress=progress,
-    )
-    effective = effective_extraction_config(config, games=games, random_sample=random_sample)
+    validate_checkpoint_filename(config.features.checkpoint_filename)
     schema = pd.read_csv(config.paths.data_csv, nrows=0).columns.tolist()
     if progress:
         progress({"phase": "hash_source", "bytes": config.paths.data_csv.stat().st_size})
     identity = source_identity(config.paths.data_csv, schema)
+    effective = effective_extraction_config(config, games=games, random_sample=random_sample)
+    frame, manifest, details = extract_frame(
+        config, games=games, random_sample=random_sample, progress=progress,
+    )
+    stat = config.paths.data_csv.stat()
+    if (stat.st_size, stat.st_mtime_ns) != (identity["size_bytes"], identity["modified_ns"]):
+        raise CheckpointCompatibilityError("Source changed during extraction.")
+    if effective != effective_extraction_config(config, games=games, random_sample=random_sample):
+        raise CheckpointCompatibilityError("Extractor changed during extraction.")
     root = config.paths.model_runs_dir
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
@@ -268,6 +290,7 @@ def load_checkpoint(
     if mismatches:
         raise CheckpointCompatibilityError("Incompatible checkpoint: " + ", ".join(mismatches))
     checkpoint = directory / str(metadata.get("checkpoint_file", ""))
+    validate_checkpoint_filename(str(metadata.get("checkpoint_file", "")))
     if not checkpoint.is_file() or sha256_file(checkpoint) != metadata.get("checkpoint_sha256"):
         raise CheckpointCompatibilityError("Checkpoint artifact is missing or corrupt.")
     frame = pd.read_pickle(checkpoint)

@@ -41,6 +41,7 @@ uv run --locked --extra cpu --extra dev chess-complexity --config configs/defaul
 uv run --locked --extra cpu --extra dev chess-complexity extract-features --sample-games 2 --sampling-mode first
 uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint "results/new results/model_runs/<checkpoint>"
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/smoke_m1_t04a.toml benchmark-baselines --checkpoint "results/new results/model_runs/<checkpoint>" --time-budget-minutes 15
+uv run --locked --extra cpu --extra dev chess-complexity --config configs/m1_t04a_23955_games.toml benchmark-classification-strategies --checkpoint "results/new results/model_runs/<checkpoint>" --outer-split-game-ids "results/new results/comparisons/<t04a>/split_game_ids.csv" --time-budget-minutes 15
 ```
 
 Without installing the package, use the source tree directly:
@@ -70,6 +71,37 @@ chess-complexity extract-features --sample-games 2 --sampling-mode first --reuse
 and XGBoost CPU baselines using one immutable checkpoint and game split. Its
 reported latency is warmed prediction on precomputed feature rows; end-to-end
 FEN scoring remains part of the later inference milestone.
+
+LightGBM is the provisional default baseline with a multiclass classifier.
+`train --classification-strategy one-vs-rest` is currently supported for
+LightGBM and saves five binary model scores plus a row-normalized five-column
+probability interface. `benchmark-classification-strategies` compares it with
+the multiclass strategy on a game-disjoint inner split derived only from the
+saved outer training games. Raw and sigmoid-calibrated results are both saved;
+outer calibration and test games remain reserved for later final evaluation.
+
+Checkpoint version 2 fixes hanging-material perspective, retains clock history
+before dropping rows, and uses the previous recorded Lichess clock without adding
+the increment twice. During check, hypothetical opponent move-based features are
+missing (`NaN`); static features remain available. A turn-flipped checked board
+is not a valid chess position. Passed-pawn file scanning was verified and is
+unchanged. Version 1 checkpoints are preserved but require new extraction for
+these corrected semantics; saved M1-T03 models remain loadable.
+
+The suite budget includes isolated checkpoint preparation, all family workers,
+and fresh-process reload verification. Each worker reads the same prepared data
+and game split, without rehashing the source CSV. The comparison includes whole
+worker elapsed time, stage timings, process peak working set, both prediction
+latencies, raw/calibrated metrics and curves, warnings, and identity hashes.
+Process termination and final report writing may add a small shutdown overhead
+after the deadline. Per-run elapsed time ends after reload verification; the
+suite's worker elapsed time also includes final metadata sealing and publication.
+Prepared data is retained locally in the comparison directory for auditability.
+
+Calibration fits only on calibration games, with no implicit five-fold minimum.
+Undefined band ranking metrics carry an explanation. Each saved run includes
+ten held-out feature rows (or fewer on tiny tests) and expected predictions for
+fresh-interpreter verification. These are generated local artifacts, never source.
 
 ## Supervised long runs
 

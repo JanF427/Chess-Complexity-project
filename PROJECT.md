@@ -77,7 +77,7 @@ Agent workflow: validate the data and approved population -> preprocess and engi
 ### Additional Constraints
 
 - Feature extraction, Stockfish analysis, hyperparameter tuning, and multi-gigabyte CSV scans can require substantial CPU, memory, storage, and time. Stockfish ingestion also requires a valid local engine path and network access to the approved source.
-- The current automated test coverage is limited to targeted advanced FEN-feature cases; broader regression coverage remains incomplete.
+- Automated tests cover active extraction, configuration, split contracts, all eight baseline families, fresh-process model reload, and supervised worker failures. Passing tests do not establish scientific acceptance or exhaustive chess-feature correctness.
 - Dataset licensing, privacy review, compute budget, and formal model-acceptance criteria are **Unknown**.
 
 ### Compute Environment and CPU/GPU Policy

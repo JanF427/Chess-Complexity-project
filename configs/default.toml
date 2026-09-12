@@ -71,7 +71,8 @@ minimum = 5.0
 decision_threshold = 0.05
 
 [model]
-family = "hist-gradient-boosting"
+family = "lightgbm"
+classification_strategy = "multiclass"
 calibration_method = "sigmoid"
 regression_tuning_trials = 15
 classifier_tuning_trials = 15

@@ -166,8 +166,11 @@ def probe_worker(value: int) -> tuple[int, int]:
 
 def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> bool:
     """Only the returned, completed checkpoint can be handed to the next stage."""
-    from chess_complexity.checkpoints import create_checkpoint
-    from chess_complexity.modeling.training import benchmark_baselines
+    from chess_complexity.checkpoints import create_checkpoint, load_checkpoint
+    from chess_complexity.modeling.training import (
+        benchmark_baselines,
+        benchmark_classification_strategies,
+    )
 
     config = load_config(directory / "config.toml", project_root=Path(launch["project_root"]))
     validate_config(config, require_data=True)
@@ -182,6 +185,8 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         time.sleep(12)  # Verify survival across launcher exit and a controller heartbeat.
         return True
     checkpoint = launch.get("checkpoint")
+    if checkpoint is not None and launch["mode"] == "extract":
+        load_checkpoint(Path(checkpoint), config)
     if checkpoint is None:
         extraction = replace(config, runtime=replace(
             config.runtime, worker_threads=launch["extraction_workers"],
@@ -191,6 +196,17 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
     state.update({"phase": "checkpoint_ready", "checkpoint": checkpoint})
     if launch["mode"] == "extract":
         return True
+    if launch["mode"] == "classification-strategy-benchmark":
+        outer_split = launch.get("outer_split_file")
+        if outer_split is None:
+            raise ValueError("Classification strategy benchmark requires an outer split file.")
+        state.update({"phase": "classification_strategy_benchmark_start"})
+        comparison, complete = benchmark_classification_strategies(
+            Path(checkpoint), config, outer_split_file=Path(outer_split),
+            time_budget_minutes=launch["benchmark_minutes"], progress=state.update,
+        )
+        state.update({"phase": "classification_strategy_benchmark_finished", "comparison": str(comparison)})
+        return complete
     state.update({"phase": "benchmark_start"})
     comparison, complete = benchmark_baselines(
         Path(checkpoint), config, time_budget_minutes=launch["benchmark_minutes"],
@@ -224,8 +240,9 @@ def run(directory: Path) -> int:
 
 
 def start(config_file: Path, *, workers: int, minutes: float, mode: str,
-          checkpoint: Path | None = None) -> Path:
-    root = find_project_root()
+          checkpoint: Path | None = None, outer_split_file: Path | None = None,
+          project_root: Path | None = None) -> Path:
+    root = (project_root or find_project_root()).resolve()
     config = load_config(config_file, project_root=root)
     validate_config(config, require_data=True)
     if workers < 1 or not math.isfinite(minutes) or minutes <= 0:
@@ -243,6 +260,7 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
         "project_root": str(root), "config_source": str(config.source_file),
         "extraction_workers": workers, "benchmark_minutes": minutes, "mode": mode,
         "checkpoint": str(checkpoint.resolve()) if checkpoint else None,
+        "outer_split_file": str(outer_split_file.resolve()) if outer_split_file else None,
         "lock_file": str(lock_file), "command": command,
     })
     kwargs: dict[str, Any] = {"cwd": root, "stdin": subprocess.DEVNULL, "close_fds": True}
@@ -276,15 +294,19 @@ def main() -> int:
     launch_parser.add_argument("--config", type=Path, default=Path("configs/default.toml"))
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
-    launch_parser.add_argument("--mode", choices=("probe", "extract", "extract-benchmark"), default="extract-benchmark")
+    launch_parser.add_argument(
+        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark"),
+        default="extract-benchmark",
+    )
     launch_parser.add_argument("--checkpoint", type=Path)
+    launch_parser.add_argument("--outer-split-game-ids", type=Path)
     worker_parser = commands.add_parser("run")
     worker_parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.action == "run":
         return run(args.directory)
     start(args.config, workers=args.extraction_workers, minutes=args.benchmark_minutes,
-          mode=args.mode, checkpoint=args.checkpoint)
+          mode=args.mode, checkpoint=args.checkpoint, outer_split_file=args.outer_split_game_ids)
     return 0
 
 

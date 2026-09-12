@@ -16,7 +16,8 @@ class DefaultConfigTests(unittest.TestCase):
         self.assertEqual(self.config.sample_games, 24_000)
         self.assertEqual(self.config.split.total_games, self.config.sample_games)
         self.assertEqual(self.config.runtime.worker_threads, 8)
-        self.assertEqual(self.config.model.family, "hist-gradient-boosting")
+        self.assertEqual(self.config.model.family, "lightgbm")
+        self.assertEqual(self.config.model.classification_strategy, "multiclass")
         self.assertFalse(self.config.model.tuning_enabled)
 
     def test_cpl_bands_are_exclusive_and_contiguous(self):
@@ -42,6 +43,13 @@ class DefaultConfigTests(unittest.TestCase):
             self.config.paths.data_csv,
             self.root / "data" / "data_higher_ELO.csv",
         )
+
+    def test_usable_game_split_may_be_smaller_than_source_sample(self):
+        comparison = load_config(
+            "configs/m1_t04a_23955_games.toml", project_root=self.root,
+        )
+        self.assertEqual(comparison.sample_games, 24_000)
+        self.assertEqual(comparison.split.total_games, 23_955)
 
 
 if __name__ == "__main__":
