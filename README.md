@@ -158,6 +158,24 @@ use the inner calibration/validation or outer calibration/test games for search.
 .venv/Scripts/python.exe -m chess_complexity --config configs/m1_t05_lightgbm_tuning.toml train --checkpoint "results/new results/model_runs/20260912_113554Z__feature_checkpoint" --automl flaml --time-budget-minutes 60 --outer-split-game-ids "results/new results/comparisons/20260912_113907Z_3ffec3aa__cpu_baselines/split_game_ids.csv" --inner-split-game-ids "results/new results/comparisons/20260912_131045Z_9c05c9d6__lightgbm_classification_strategies/inner_split_game_ids.csv"
 ```
 
+## T-07 SHAP explanations
+
+`explain-models` checks that two completed LightGBM runs have the same
+checkpoint, targets, feature order, and saved inner split. It samples 1,000
+inner-validation move rows with seed 46, retains missing feature values, and
+uses raw, tree-path-dependent TreeSHAP values for log-CPL and each raw class
+score. It writes a timestamped local HTML report, CSV tables, sampled keys,
+predictions, and compressed SHAP arrays under `results/new results/explanations/`.
+
+```powershell
+.venv/Scripts/python.exe -m chess_complexity --config configs/m1_t07_shap_explanations.toml explain-models --model-runs "results/new results/model_runs/20260912_182556Z__lightgbm" "results/new results/model_runs/20260912_182719Z__lightgbm" --checkpoint "results/new results/model_runs/20260912_113554Z__feature_checkpoint"
+```
+
+The report compares rankings without choosing a winning model. Its prediction
+tables distinguish the additive raw outputs from displayed raw and calibrated
+probabilities; correlated features may share attribution, and the explanations
+describe model behavior rather than causes of move errors.
+
 ## Tests
 
 Run the project checks in the locked CPU environment:

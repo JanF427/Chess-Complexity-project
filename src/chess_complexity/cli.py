@@ -22,6 +22,7 @@ from chess_complexity.modeling.training import (
     train_checkpoint,
 )
 from chess_complexity.modeling.tuning import tune_lightgbm
+from chess_complexity.reporting.shap import explain_models
 
 PLANNED_COMMANDS = {
     "search-fens": "Phase 8: high-risk position search",
@@ -94,6 +95,17 @@ def build_parser() -> argparse.ArgumentParser:
     strategy_parser.add_argument("--outer-split-game-ids", type=Path, required=True, help="Exact T-04a outer game split CSV.")
     strategy_parser.add_argument("--time-budget-minutes", type=float, required=True)
     strategy_parser.add_argument("--preparation-budget-minutes", type=float, default=5.0)
+    explain_parser = subparsers.add_parser(
+        "explain-models", help="Create a bounded TreeSHAP explanation report for two comparable LightGBM runs.",
+    )
+    explain_parser.add_argument("--model-runs", type=Path, nargs=2, required=True,
+                                metavar=("CFO_RUN", "RANDOM_RUN"))
+    explain_parser.add_argument("--checkpoint", type=Path, required=True,
+                                help="Exact compatible checkpoint used by both model runs.")
+    explain_parser.add_argument("--sample-size", type=int, default=1000)
+    explain_parser.add_argument("--sample-seed", type=int, default=46)
+    explain_parser.add_argument("--time-budget-minutes", type=float, default=20.0)
+    explain_parser.add_argument("--worker-threads", type=int, default=12)
     subparsers.add_parser(
         "search-fens", help="Reserved for high-risk FEN search."
     )
@@ -116,6 +128,7 @@ def _print_workflow_status() -> None:
     print("  benchmark-baselines compare fixed CPU model families on one checkpoint and split")
     print("  benchmark-classification-strategies compare LightGBM multiclass and one-vs-rest")
     print("  train --automl flaml tune LightGBM regression and multiclass classification")
+    print("  explain-models   create global and local TreeSHAP reports for comparable LightGBM runs")
     print("Planned:")
     for command, phase in PLANNED_COMMANDS.items():
         print(f"  {command:<17}{phase}")
@@ -193,6 +206,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(f"Classification strategy comparison: {directory}")
             return 0 if complete else 1
+        if args.command == "explain-models":
+            directory = explain_models(
+                tuple(args.model_runs), args.checkpoint, config, sample_size=args.sample_size,
+                sample_seed=args.sample_seed, time_budget_minutes=args.time_budget_minutes,
+                worker_threads=args.worker_threads,
+            )
+            print(f"SHAP explanation report: {directory}")
+            return 0
     except (ConfigError, CheckpointCompatibilityError, TrainingContractError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2

@@ -12,8 +12,8 @@ This roadmap builds the active model and workflow first. It removes the former r
 | M1-T04 CPU model baselines (T-04a) | Implemented — representative run complete, pending human review | M1-T03 |
 | M1-T04b Classification strategy comparison | Implemented — representative run complete, pending human review | M1-T04 |
 | M1-T05 FLAML search | Implemented — pending representative run | M1-T04b |
-| M1-T06 CPU runtime optimization | Not started | M1-T05 |
-| M1-T07 SHAP explainability | Not started | M1-T05 |
+| M1-T06 CPU runtime optimization | Deferred by request | M1-T05 |
+| M1-T07 SHAP explainability | Implemented — report complete, pending human review | M1-T05 |
 | M1-T08 Single-FEN scoring | Not started | M1-T06 |
 | M1-T09 High-risk position search | Not started | M1-T08 |
 
@@ -84,7 +84,7 @@ uses only an inner split of the outer training games.
 - **Input:** Fixed workload and top candidate models.
 - **Output:** `benchmark-runtime` report for extraction, loading, training, AutoML, calibration, evaluation, and FEN scoring.
 - **Definition of Done:** Compare 4, 8, 12, and 16 threads; select the fastest stable setting below 75% RAM use; save it in config and run metadata.
-- **Status:** Not started.
+- **Status:** Deferred by request while T-07 is completed first.
 - **Dependencies and approvals:** Depends on M1-T05; benchmark duration requires approval.
 
 ### M1-T07 — Add SHAP Explainability
@@ -92,7 +92,7 @@ uses only an inner split of the outer training games.
 - **Input:** Top models, feature manifest, bounded held-out sample.
 - **Output:** Global, per-band, and local explanations for representative FENs.
 - **Definition of Done:** Every explanation identifies model run, feature order, sample, and limitations.
-- **Status:** Not started.
+- **Status:** Implemented — completed saved-model analysis at `results/new results/explanations/20260912_202126Z_7952b70c__shap_explanations`; pending human review.
 - **Dependencies and approvals:** Depends on M1-T05.
 
 ### M1-T08 — Implement Single-FEN Scoring
@@ -116,6 +116,7 @@ uses only an inner split of the outer training games.
 - `train --model <name>`
 - `train --automl flaml --time-budget-minutes <n>`
 - `benchmark-runtime --mode extract|train|automl|predict-fen --worker-threads <n>`
+- `explain-models --model-runs <cfo-run> <random-run> --checkpoint <path> [--sample-size 1000 --sample-seed 46 --time-budget-minutes 20 --worker-threads 12]`
 - `predict-fen --fen <FEN> [--clock-seconds <n>]`
 - `search-fens --model-run <path> --split <test|calibration|train|unused> --top-n <n>`
 

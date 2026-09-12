@@ -1,6 +1,8 @@
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
 
 from chess_complexity.cli import main
 
@@ -27,6 +29,18 @@ class CliTests(unittest.TestCase):
             main(["train"])
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("--checkpoint", errors.getvalue())
+
+    def test_explain_models_forwards_bounded_options(self):
+        output = StringIO()
+        with patch("chess_complexity.cli.explain_models", return_value=Path("report")) as explain, redirect_stdout(output):
+            exit_code = main([
+                "explain-models", "--model-runs", "cfo", "random", "--checkpoint", "checkpoint",
+                "--sample-size", "10", "--sample-seed", "46", "--time-budget-minutes", "2",
+                "--worker-threads", "1",
+            ])
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(explain.call_args.args[0], (Path("cfo"), Path("random")))
+        self.assertEqual(explain.call_args.kwargs["sample_size"], 10)
 
 
 if __name__ == "__main__":
