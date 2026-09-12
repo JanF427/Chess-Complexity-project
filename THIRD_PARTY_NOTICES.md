@@ -21,10 +21,25 @@ an original Python adapter, the official tokenization/configuration and a frozen
 policy head. The checkpoint key-name migration matches upstream's loader.
 Versioned upstream file hashes are shipped in the package's `maia/upstream.json`.
 
-Preserve upstream notices when conveying Maia. The model card does not state a
-separate weight-license grant; the project license does not relicense these
-weights. Weights are kept local and excluded from distribution. Review the
-upstream terms before distributing them or deploying a service that uses them.
+The official [5M model card at the pinned weight revision](https://huggingface.co/UofTCSSLab/Maia3-5M/blob/b6559de2398d7140b985f28fd2c19fb5e47ddabe/README.md)
+states: "CC BY 4.0 (paper); see repo for code/weights license". It links to
+CSSLab/maia3, whose LICENSE is AGPLv3, and explicitly lists research among the
+model's intended uses. Accordingly, this integration treats the code and weights
+as subject to upstream AGPLv3 terms. CC BY 4.0 refers to the paper, not the weights.
+Our original-code license does not independently relicense upstream material.
+
+Preserve upstream notices when conveying Maia and comply with the applicable
+AGPL source-availability and modification-notice requirements. Modified versions
+that support remote network interaction also have section 13 obligations.
+Weights are kept local and excluded from this source-only distribution; any
+future redistribution or hosted deployment needs review of those requirements.
+
+Using Maia to compute research results does not, by itself, require the resulting
+paper to be AGPL-licensed: section 2 governs whether program output itself is a
+covered work. Cite the Chessformer paper when reporting use of Maia, as requested
+upstream. Reusing upstream paper text or figures is a separate question under
+that paper's license. These notices do not establish rights to our source datasets
+or ownership of every contribution; those require their own publication review.
 
 Python packages (including PyTorch, python-chess, LightGBM and scikit-learn) retain
 their respective licenses. No source datasets, model weights, generated results
