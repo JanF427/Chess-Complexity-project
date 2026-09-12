@@ -389,6 +389,9 @@ def assign_splits(frame: pd.DataFrame, config: ProjectConfig, split_file: Path |
     """Assign or validate exact, deterministic, game-disjoint partitions."""
     if "game_id" not in frame or "source_game_id" not in frame:
         raise TrainingContractError("Checkpoint requires game_id and source_game_id for split safety.")
+    for column in ("game_id", "source_game_id"):
+        if frame[column].isna().any() or frame[column].astype(str).str.strip().eq("").any():
+            raise TrainingContractError(f"Checkpoint {column} contains missing or blank identities.")
     aliases = frame.groupby("source_game_id")["game_id"].nunique()
     if (aliases > 1).any():
         raise TrainingContractError("A source_game_id maps to more than one game_id.")
@@ -529,16 +532,27 @@ def load_model_run(directory: Path) -> tuple[Any, Any, Any, list[str], list[str]
         raise TrainingContractError("Model run artifact manifest contains an invalid path.")
     if any(not (directory / name).is_file() or sha256_file(directory / name) != digest for name, digest in manifest.items()):
         raise TrainingContractError("Model run artifact is missing or corrupt.")
-    features = pd.read_csv(directory / "feature_columns.csv")["column"].tolist()
+    feature_manifest = pd.read_csv(directory / "feature_columns.csv")
+    if list(feature_manifest.columns) != ["column"]:
+        raise TrainingContractError("Invalid feature column manifest schema.")
+    features = feature_manifest["column"].tolist()
     classes = json.loads((directory / "class_order.json").read_text(encoding="utf-8"))
+    if (not features or any(not isinstance(name, str) or not name.strip() for name in features)
+            or len(features) != len(set(features)) or not isinstance(classes, list)
+            or len(classes) != 5 or any(not isinstance(name, str) or not name.strip() for name in classes)
+            or len(set(classes)) != 5):
+        raise TrainingContractError("Invalid feature or class order.")
+    metadata = json.loads((directory / "training_config.json").read_text(encoding="utf-8"))
+    if (metadata.get("class_order") != classes
+            or [band.get("name") for band in metadata.get("target", {}).get("bands", [])] != classes
+            or metadata.get("feature_count") != len(features)):
+        raise TrainingContractError("Saved model metadata disagrees with feature or class manifests.")
     models = (
         joblib.load(directory / "regression_model.joblib"),
         joblib.load(directory / "classification_raw_model.joblib"),
         joblib.load(directory / "classification_calibrated_model.joblib"),
         features, classes,
     )
-    if not features or len(features) != len(set(features)) or len(classes) != 5 or len(set(classes)) != 5:
-        raise TrainingContractError("Invalid feature or class order.")
     for model in models[:3]:
         fitted = model
         fitted_names = None
@@ -712,6 +726,10 @@ def prepare_classification_strategy_training(
 
 
 def calibrate_classifier(classifier: Any, features: pd.DataFrame, y: Any) -> Any:
+    targets = np.asarray(y)
+    if (targets.shape != (len(features),)
+            or set(targets.tolist()) != set(classifier.classes_)):
+        raise TrainingContractError("Calibration targets must cover the fitted classifier classes exactly.")
     # A frozen estimator never refits. One explicit partition predicts every
     # calibration row once, without imposing an irrelevant five-fold minimum.
     indices = np.arange(len(features))
@@ -963,7 +981,8 @@ def _baseline_worker(
         from chess_complexity.run_jobs import own_child_processes
         _job_handle = own_child_processes()  # Reap the reload subprocess on deadline termination.
         result.put({"status": "complete", "run": str(train_checkpoint(
-            checkpoint, config, model_family=family, _prepared=joblib.load(prepared_file),
+            checkpoint, config, model_family=family, classification_strategy="multiclass",
+            _prepared=joblib.load(prepared_file),
         )), "peak_process_working_set_bytes": _peak_memory_bytes()})
     except Exception as exc:  # noqa: BLE001 - return third-party errors to the suite report.
         result.put({"status": "failed", "reason": f"{type(exc).__name__}: {exc}"})

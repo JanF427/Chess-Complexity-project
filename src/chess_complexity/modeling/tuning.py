@@ -222,7 +222,10 @@ def _search_objective(suite: Path, prepared_file: Path, folds_file: Path, config
     (suite / f"{objective}_leaderboard.md").write_text(
         f"# T-05 {objective} leaderboard\n\n" + _markdown_table(table) + "\n", encoding="utf-8",
     )
-    complete = table.loc[(table["status"] == "complete") & (table["folds_completed"].map(lambda value: value == list(range(TUNING_FOLDS))))]
+    folds_completed = table.get("folds_completed", pd.Series(index=table.index, dtype=object))
+    complete = table.loc[(table["status"] == "complete") & folds_completed.map(
+        lambda value: value == list(range(TUNING_FOLDS)),
+    )]
     if complete.empty:
         return table, None
     selected = complete.sort_values(["objective", "trial"], kind="stable").iloc[0]
