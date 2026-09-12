@@ -138,6 +138,16 @@ The controller does not enable automatic retries or notifications. A failed run
 keeps its logs and prevents downstream training; inspect its error before a new
 attempt. Long-run authorization is still required by the project contract.
 
+For `--mode classification-strategy-benchmark`, both `--checkpoint` and
+`--outer-split-game-ids` are required and must exist before launch. This mode
+reports regression fit, classifier fit, calibration, evaluation, serialization,
+and verification stages, including each binary class for one-vs-rest.
+Strategy run metadata identifies scoring as `inner_validation`; its saved
+`split` describes the actual inner assignment (the historical `test` label in
+split CSVs denotes inner validation for these runs). New reload checks cover
+raw and calibrated probabilities, including independent one-vs-rest scores.
+Older artifacts remain readable and are not rewritten by these checks.
+
 ## Tests
 
 Run the project checks in the locked CPU environment:

@@ -7,6 +7,7 @@ import json
 import math
 import multiprocessing
 import platform
+import queue
 import subprocess
 import sys
 import tempfile
@@ -169,6 +170,24 @@ def _normalize_probabilities(probabilities: np.ndarray, classes: int = 5) -> np.
     return values / totals
 
 
+def _ovr_targets(targets: Any, rows: int, classes: np.ndarray) -> np.ndarray:
+    y = np.asarray(targets)
+    if y.shape != (rows,) or not np.isin(y, classes).all():
+        raise TrainingContractError("One-vs-rest targets must contain one valid class label per feature row.")
+    for index in classes:
+        if set(np.unique(y == index)) != {False, True}:
+            raise TrainingContractError(f"One-vs-rest data lacks both classes for band {index}.")
+    return y
+
+
+def _ovr_features(features: pd.DataFrame, columns: Any = None) -> pd.DataFrame:
+    if not isinstance(features, pd.DataFrame) or features.columns.has_duplicates:
+        raise TrainingContractError("One-vs-rest features require a DataFrame with unique columns.")
+    if columns is not None and features.columns.tolist() != list(columns):
+        raise TrainingContractError("One-vs-rest features must match fitted feature order exactly.")
+    return _numeric_features(features)
+
+
 class OneVsRestLightGBM:
     """Five binary LightGBM models with normalized common-interface probabilities."""
 
@@ -177,12 +196,16 @@ class OneVsRestLightGBM:
         self.classes_ = np.arange(classes)
         self.estimators_: list[Any] = []
 
-    def fit(self, features: pd.DataFrame, targets: Any) -> OneVsRestLightGBM:
-        y = np.asarray(targets)
+    def fit(self, features: pd.DataFrame, targets: Any,
+            progress: ProgressCallback | None = None) -> OneVsRestLightGBM:
+        features = _ovr_features(features)
+        y = _ovr_targets(targets, len(features), self.classes_)
         self.feature_names_in_ = np.asarray(features.columns, dtype=object)
         self.n_features_in_ = len(self.feature_names_in_)
         self.estimators_ = []
         for index in self.classes_:
+            if progress:
+                progress({"phase": "classification_fit", "binary_class": int(index)})
             binary = (y == index).astype(int)
             if set(np.unique(binary)) != {0, 1}:
                 raise TrainingContractError(f"One-vs-rest training lacks both classes for band {index}.")
@@ -194,6 +217,9 @@ class OneVsRestLightGBM:
     def predict_independent_proba(self, features: pd.DataFrame) -> np.ndarray:
         if len(self.estimators_) != len(self.classes_):
             raise TrainingContractError("One-vs-rest classifier is not fitted.")
+        features = _ovr_features(features, self.feature_names_in_)
+        if any(list(estimator.classes_) != [0, 1] for estimator in self.estimators_):
+            raise TrainingContractError("One-vs-rest binary class-column order is invalid.")
         probabilities = np.column_stack([
             estimator.predict_proba(features)[:, 1] for estimator in self.estimators_
         ])
@@ -221,11 +247,17 @@ class OneVsRestCalibrator:
         self.feature_names_in_ = getattr(classifier, "feature_names_in_", None)
         self.n_features_in_ = getattr(classifier, "n_features_in_", None)
 
-    def fit(self, features: pd.DataFrame, targets: Any) -> OneVsRestCalibrator:
-        y = np.asarray(targets)
+    def fit(self, features: pd.DataFrame, targets: Any,
+            progress: ProgressCallback | None = None) -> OneVsRestCalibrator:
+        if len(self.classifier.estimators_) != len(self.classes_):
+            raise TrainingContractError("One-vs-rest classifier is not fitted.")
+        features = _ovr_features(features, self.feature_names_in_)
+        y = _ovr_targets(targets, len(features), self.classes_)
         indices = np.arange(len(features))
         self.calibrators_ = []
         for index, estimator in zip(self.classes_, self.classifier.estimators_, strict=True):
+            if progress:
+                progress({"phase": "calibration_fit", "binary_class": int(index)})
             binary = (y == index).astype(int)
             if set(np.unique(binary)) != {0, 1}:
                 raise TrainingContractError(f"One-vs-rest calibration lacks both classes for band {index}.")
@@ -238,6 +270,9 @@ class OneVsRestCalibrator:
     def predict_independent_proba(self, features: pd.DataFrame) -> np.ndarray:
         if len(self.calibrators_) != len(self.classes_):
             raise TrainingContractError("One-vs-rest calibrator is not fitted.")
+        features = _ovr_features(features, self.feature_names_in_)
+        if any(list(calibrator.classes_) != [0, 1] for calibrator in self.calibrators_):
+            raise TrainingContractError("One-vs-rest binary class-column order is invalid.")
         probabilities = np.column_stack([
             calibrator.predict_proba(features)[:, 1] for calibrator in self.calibrators_
         ])
@@ -279,6 +314,8 @@ def _resolved_parameters(estimator: Any) -> dict[str, Any]:
         parameters["fitted_booster_config"] = json.loads(estimator.get_booster().save_config())
     if hasattr(estimator, "booster_"):
         parameters["fitted_booster_parameters"] = estimator.booster_.params
+    if isinstance(estimator, OneVsRestLightGBM):
+        parameters["binary_estimators"] = [_resolved_parameters(model) for model in estimator.estimators_]
     return parameters
 
 
@@ -606,13 +643,15 @@ class PreparedTraining:
     identities: dict[str, Any]
 
 
-def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path | None = None) -> PreparedTraining:
+def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path | None = None,
+                     *, require_classes: bool = True) -> PreparedTraining:
     validate_config(config)
     frame = load_checkpoint(checkpoint, config)
     predictors = _load_predictors(checkpoint, frame)
     frame[predictors] = _numeric_features(frame[predictors])
     frame = assign_splits(_target_frame(frame, config), config, split_file)
-    _require_classes(frame, config)
+    if require_classes:
+        _require_classes(frame, config)
     checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
     identities = {
         "checkpoint": {"path": str(checkpoint.resolve()),
@@ -631,8 +670,8 @@ def prepare_classification_strategy_training(
     *, inner_counts: tuple[int, int, int] = INNER_SPLIT_COUNTS,
 ) -> tuple[PreparedTraining, pd.DataFrame]:
     """Create a deterministic, game-disjoint inner screen from outer training games only."""
-    outer = prepare_training(checkpoint, config, outer_split_file)
-    if any(count <= 0 for count in inner_counts):
+    outer = prepare_training(checkpoint, config, outer_split_file, require_classes=False)
+    if len(inner_counts) != 3 or any(not isinstance(count, int) or count <= 0 for count in inner_counts):
         raise TrainingContractError("Inner strategy split counts must be positive.")
     outer_games = outer.frame[["game_id", SPLIT_COLUMN]].drop_duplicates()
     train_games = sorted(outer_games.loc[outer_games[SPLIT_COLUMN] == "train", "game_id"])
@@ -674,19 +713,21 @@ def train_checkpoint(
     checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None,
     model_family: str | None = None, classification_strategy: str | None = None,
     _prepared: PreparedTraining | None = None,
+    progress: ProgressCallback | None = None,
 ) -> Path:
     started = time.monotonic()
     prepared = _prepared or prepare_training(checkpoint.resolve(), config, split_file)
     with threadpool_limits(limits=config.runtime.worker_threads), warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter("always")
         return _train_prepared(
-            checkpoint, config, prepared, model_family, classification_strategy, started, captured,
+            checkpoint, config, prepared, model_family, classification_strategy, started, captured, progress,
         )
 
 
 def _train_prepared(
     checkpoint: Path, config: ProjectConfig, prepared: PreparedTraining,
     model_family: str | None, classification_strategy: str | None, started: float, all_warnings: list,
+    progress: ProgressCallback | None = None,
 ) -> Path:
     """Train and atomically save one run from previously validated data."""
     checkpoint = checkpoint.resolve()
@@ -724,20 +765,31 @@ def _train_prepared(
             with warnings.catch_warnings(record=True) as captured:
                 warnings.simplefilter("always")
                 stage = time.monotonic()
+                if progress:
+                    progress({"phase": "regression_fit"})
                 regressor.fit(X_train, train[LOG_TARGET_COLUMN])
                 timings["regression_fit_seconds"] = time.monotonic() - stage
                 stage = time.monotonic()
-                classifier.fit(X_train, train[CLASS_COLUMN])
+                if progress:
+                    progress({"phase": "classification_fit"})
+                if strategy == "one-vs-rest":
+                    classifier.fit(X_train, train[CLASS_COLUMN], progress=progress)
+                else:
+                    classifier.fit(X_train, train[CLASS_COLUMN])
                 timings["classification_fit_seconds"] = time.monotonic() - stage
             warning_messages = [str(item.message) for item in captured]
             stage = time.monotonic()
+            if progress:
+                progress({"phase": "calibration_fit"})
             calibrator = (
-                OneVsRestCalibrator(classifier).fit(X_calibration, calibration[CLASS_COLUMN])
+                OneVsRestCalibrator(classifier).fit(X_calibration, calibration[CLASS_COLUMN], progress=progress)
                 if strategy == "one-vs-rest"
                 else calibrate_classifier(classifier, X_calibration, calibration[CLASS_COLUMN])
             )
             timings["calibration_fit_seconds"] = time.monotonic() - stage
         stage = time.monotonic()
+        if progress:
+            progress({"phase": "evaluation"})
         regression_prediction = regressor.predict(X_test)
         raw_probability = classifier.predict_proba(X_test)
         calibrated_probability = calibrator.predict_proba(X_test)
@@ -774,6 +826,8 @@ def _train_prepared(
         frame[["game_id", SPLIT_COLUMN]].drop_duplicates().sort_values("game_id").to_csv(temporary / "split_game_ids.csv", index=False)
         _write_json(temporary / "class_order.json", names)
         stage = time.monotonic()
+        if progress:
+            progress({"phase": "serialization"})
         joblib.dump(regressor, temporary / "regression_model.joblib")
         joblib.dump(classifier, temporary / "classification_raw_model.joblib")
         joblib.dump(calibrator, temporary / "classification_calibrated_model.joblib")
@@ -814,7 +868,14 @@ def _train_prepared(
             "checkpoint": prepared.identities["checkpoint"],
             "identities": prepared.identities,
             "feature_count": len(predictors), "class_order": names, "target": {"regression_cpl_cap_pawns": config.targets.regression_cpl_cap_pawns, "bands": [asdict(band) for band in config.targets.bands]},
-            "split": asdict(config.split),
+            "split": (
+                {"train_games": split_counts["train"]["games"],
+                 "calibration_games": split_counts["calibration"]["games"],
+                 "test_games": split_counts["test"]["games"],
+                 "random_seed": prepared.identities["strategy_screening"]["inner_seed"]}
+                if prepared.identities.get("strategy_screening") else asdict(config.split)
+            ),
+            "evaluation_partition": "inner_validation" if prepared.identities.get("strategy_screening") else "outer_test",
             "strategy_screening": prepared.identities.get("strategy_screening"),
             "runtime": {"worker_threads": config.runtime.worker_threads, "device": config.runtime.device},
             "preset": preset, "regression_parameters": _resolved_parameters(regressor),
@@ -831,10 +892,16 @@ def _train_prepared(
         _write_json(temporary / "reload_expected.json", {
             "regression": regression_prediction[:10].tolist(),
             "probabilities": calibrated_probability[:10].tolist(),
+            "raw_probabilities": raw_probability[:10].tolist(),
+            **({"raw_independent": raw_independent[:10].tolist(),
+                "calibrated_independent": calibrated_independent[:10].tolist()}
+               if raw_independent is not None else {}),
         })
         _write_json(temporary / "completion.json", {"status": "complete"})
         _write_json(temporary / "artifact_manifest.json", _artifact_manifest(temporary))
         stage = time.monotonic()
+        if progress:
+            progress({"phase": "verification"})
         verification = subprocess.run(
             [sys.executable, "-m", "chess_complexity.modeling.verify_run", str(temporary)],
             check=True, capture_output=True, text=True,
@@ -842,6 +909,10 @@ def _train_prepared(
         metadata["fresh_process_reload"] = json.loads(verification.stdout)
         timings["verification_seconds"] = time.monotonic() - stage
         metadata["peak_process_working_set_bytes"] = _peak_memory_bytes()
+        metadata["peak_memory_unavailable_reason"] = (
+            None if metadata["peak_process_working_set_bytes"] is not None
+            else "OS peak working-set measurement is unavailable on this platform or the OS call failed."
+        )
         metadata["elapsed_seconds"] = time.monotonic() - started
         metadata["elapsed_scope"] = "preparation through reload verification; excludes final metadata seal and rename"
         _write_json(temporary / "training_config.json", metadata)
@@ -882,7 +953,8 @@ def _prepare_worker(checkpoint: Path, config: ProjectConfig, split_file: Path | 
         result.put({"status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
 
 
-def _run_worker(target: Any, args: tuple, deadline: float) -> dict[str, Any]:
+def _run_worker(target: Any, args: tuple, deadline: float,
+                progress: ProgressCallback | None = None) -> dict[str, Any]:
     if time.monotonic() >= deadline:
         return {"status": "unstarted", "reason": "suite time budget exhausted"}
     context = multiprocessing.get_context("spawn")
@@ -891,6 +963,22 @@ def _run_worker(target: Any, args: tuple, deadline: float) -> dict[str, Any]:
     started = time.monotonic()
     try:
         worker.start()
+        outcome = None
+        # Drain while the process is alive: joining first deadlocks when its
+        # Queue feeder cannot flush a result larger than the pipe buffer.
+        while time.monotonic() < deadline:
+            try:
+                message = result.get(timeout=min(0.1, max(0, deadline - time.monotonic())))
+            except queue.Empty:
+                if not worker.is_alive():
+                    break
+                continue
+            if "progress" in message:
+                if progress:
+                    progress(message["progress"])
+            else:
+                outcome = message
+                break
         worker.join(max(0, deadline - time.monotonic()))
         if worker.is_alive():
             worker.terminate()
@@ -901,7 +989,8 @@ def _run_worker(target: Any, args: tuple, deadline: float) -> dict[str, Any]:
             return {"status": "timed_out", "reason": "suite time budget exhausted"}
         if worker.exitcode != 0:
             return {"status": "failed", "reason": f"Worker exited with code {worker.exitcode}"}
-        outcome = result.get(timeout=0.2)
+        if outcome is None:
+            raise TrainingContractError("Worker exited without a result.")
         outcome["worker_elapsed_seconds"] = time.monotonic() - started
         return outcome
     except Exception as exc:  # noqa: BLE001 - include spawn/queue/native worker failures.
@@ -986,11 +1075,13 @@ def benchmark_baselines(
                 "prediction_median_ms": metadata["feature_row_prediction_latency"]["classification_median_ms"],
                 "prediction_p95_ms": metadata["feature_row_prediction_latency"]["classification_p95_ms"],
             }
-            records.append(record)
+            run_bands = []
             for filename in ("classification_band_metrics.csv", "classification_band_metrics_calibrated.csv"):
                 bands = pd.read_csv(run / filename)
-                band_records.extend(bands.assign(model_family=family).to_dict("records"))
+                run_bands.extend(bands.assign(model_family=family).to_dict("records"))
             curves = pd.read_csv(run / "calibration_curve_test.csv")
+            records.append(record)
+            band_records.extend(run_bands)
             curve_records.extend(curves.assign(model_family=family).to_dict("records"))
             completed.append(family)
         except Exception as exc:  # noqa: BLE001 - malformed artifacts fail only their family.
@@ -1044,6 +1135,7 @@ def _strategy_worker(
             "run": str(train_checkpoint(
                 checkpoint, config, model_family="lightgbm", classification_strategy=strategy,
                 _prepared=joblib.load(prepared_file),
+                progress=lambda event: result.put({"progress": {**event, "strategy": strategy}}),
             )),
             "peak_process_working_set_bytes": _peak_memory_bytes(),
         })
@@ -1062,6 +1154,7 @@ def benchmark_classification_strategies(
         raise TrainingContractError("Strategy time budgets must be positive and finite.")
     validate_config(config)
     from chess_complexity.run_jobs import resources
+    environment = {**resources(config.paths.project_root), "worker_threads": config.runtime.worker_threads}
     root = config.paths.results_dir / "comparisons"
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ")
@@ -1094,6 +1187,7 @@ def benchmark_classification_strategies(
         outcome = _run_worker(
             _strategy_worker, (checkpoint, config, suite / "prepared.joblib", strategy),
             time.monotonic() + time_budget_minutes * 60,
+            progress=progress,
         )
         try:
             if outcome["status"] != "complete":
@@ -1105,7 +1199,7 @@ def benchmark_classification_strategies(
             if metadata["identities"] != identities:
                 raise TrainingContractError("Strategy checkpoint, feature, target, or inner split identities differ.")
             metrics = json.loads((run / "classification_metrics.json").read_text(encoding="utf-8"))
-            records.append({
+            record = {
                 "classification_strategy": strategy, "status": "complete", "model_run": str(run),
                 "elapsed_seconds": outcome["worker_elapsed_seconds"],
                 "peak_process_working_set_bytes": outcome["peak_process_working_set_bytes"],
@@ -1120,14 +1214,21 @@ def benchmark_classification_strategies(
                 "checkpoint_identity": identities["checkpoint"]["sha256"],
                 "outer_split_identity": identities["outer_split"],
                 "inner_split_identity": identities["split"],
-            })
+                "feature_order_identity": identities["feature_order"], "target_identity": identities["target"],
+                "peak_memory_unavailable_reason": metadata.get("peak_memory_unavailable_reason"),
+            }
+            run_bands, run_independent_bands = [], []
             for filename in ("classification_band_metrics.csv", "classification_band_metrics_calibrated.csv"):
-                bands.extend(pd.read_csv(run / filename).assign(classification_strategy=strategy).to_dict("records"))
+                run_bands.extend(pd.read_csv(run / filename).assign(classification_strategy=strategy).to_dict("records"))
             for kind in ("raw", "calibrated"):
                 path = run / f"classification_band_metrics_{kind}_independent.csv"
-                if path.is_file():
-                    independent_bands.extend(pd.read_csv(path).assign(classification_strategy=strategy).to_dict("records"))
-            curves.extend(pd.read_csv(run / "calibration_curve_test.csv").assign(classification_strategy=strategy).to_dict("records"))
+                if strategy == "one-vs-rest":
+                    run_independent_bands.extend(pd.read_csv(path).assign(classification_strategy=strategy).to_dict("records"))
+            run_curves = pd.read_csv(run / "calibration_curve_test.csv").assign(classification_strategy=strategy).to_dict("records")
+            records.append(record)
+            bands.extend(run_bands)
+            independent_bands.extend(run_independent_bands)
+            curves.extend(run_curves)
             completed.append(strategy)
         except Exception as exc:  # noqa: BLE001 - malformed completed artifacts become failed evidence.
             records.append({"classification_strategy": strategy, "status": "failed", "reason": f"{type(exc).__name__}: {exc}"})
@@ -1151,6 +1252,6 @@ def benchmark_classification_strategies(
         "preparation": preparation, "strategies": list(CLASSIFICATION_STRATEGIES),
         "completed_strategies": completed, "time_budget_minutes_per_strategy": time_budget_minutes,
         "preparation_budget_minutes": preparation_budget_minutes,
-        "environment": {**resources(config.paths.project_root), "worker_threads": config.runtime.worker_threads},
+        "environment": environment,
     })
     return suite, status == "complete"

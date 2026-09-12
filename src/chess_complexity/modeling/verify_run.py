@@ -18,7 +18,7 @@ from chess_complexity.modeling.training import (
 
 def main() -> None:
     directory = Path(sys.argv[1])
-    regressor, _, calibrated, columns, classes = load_model_run(directory)
+    regressor, raw, calibrated, columns, classes = load_model_run(directory)
     features = joblib.load(directory / "reload_features.joblib")
     if features.columns.tolist() != columns:
         raise ValueError("Reload verification feature order differs from the saved model.")
@@ -27,6 +27,16 @@ def main() -> None:
     with threadpool_limits(limits=metadata["runtime"]["worker_threads"]):
         values = _numeric_features(features)
         regression, probabilities = regressor.predict(values), calibrated.predict_proba(values)
+        # Optional keys preserve verification of historical multiclass runs.
+        if "raw_probabilities" in expected:
+            raw_probabilities = raw.predict_proba(values)
+            _check_predictions(regression, raw_probabilities, len(features), len(classes))
+            np.testing.assert_allclose(raw_probabilities, expected["raw_probabilities"], rtol=1e-7, atol=1e-9)
+        for key, model in (("raw_independent", raw), ("calibrated_independent", calibrated)):
+            if key in expected:
+                np.testing.assert_allclose(
+                    model.predict_independent_proba(values), expected[key], rtol=1e-7, atol=1e-9,
+                )
     _check_predictions(regression, probabilities, len(features), len(classes))
     np.testing.assert_allclose(regression, expected["regression"], rtol=1e-7, atol=1e-9)
     np.testing.assert_allclose(probabilities, expected["probabilities"], rtol=1e-7, atol=1e-9)

@@ -172,6 +172,7 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         benchmark_classification_strategies,
     )
 
+    _validate_strategy_inputs(launch["mode"], launch.get("checkpoint"), launch.get("outer_split_file"))
     config = load_config(directory / "config.toml", project_root=Path(launch["project_root"]))
     validate_config(config, require_data=True)
     if config.runtime.device != "cpu":
@@ -239,9 +240,18 @@ def run(directory: Path) -> int:
         return 1
 
 
+def _validate_strategy_inputs(mode: str, checkpoint: Any, outer_split_file: Any) -> None:
+    if mode == "classification-strategy-benchmark":
+        if checkpoint is None or outer_split_file is None:
+            raise ValueError("Classification strategy benchmark requires an exact checkpoint and outer split file.")
+        if not Path(checkpoint).is_dir() or not Path(outer_split_file).is_file():
+            raise ValueError("Classification strategy checkpoint directory or outer split file does not exist.")
+
+
 def start(config_file: Path, *, workers: int, minutes: float, mode: str,
           checkpoint: Path | None = None, outer_split_file: Path | None = None,
           project_root: Path | None = None) -> Path:
+    _validate_strategy_inputs(mode, checkpoint, outer_split_file)
     root = (project_root or find_project_root()).resolve()
     config = load_config(config_file, project_root=root)
     validate_config(config, require_data=True)
