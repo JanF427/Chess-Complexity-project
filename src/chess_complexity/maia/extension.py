@@ -124,7 +124,8 @@ def build_context(frame: pd.DataFrame, source: pd.DataFrame) -> pd.DataFrame:
 def scan_context(frame, config, deadline, progress):
     selected, scanned = [], 0
     games = set(frame.game_id)
-    for chunk in pd.read_csv(config.paths.data_csv, usecols=SOURCE_COLUMNS,
+    context_source = config.maia_context_csv or config.paths.data_csv
+    for chunk in pd.read_csv(context_source, usecols=SOURCE_COLUMNS,
                              chunksize=config.chunk_rows):
         if time.monotonic() >= deadline:
             raise TimeoutError("Deadline during restricted-column source scan.")

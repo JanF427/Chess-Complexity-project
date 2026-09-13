@@ -116,7 +116,9 @@ def reconstruct_pre_move_positions(
     if use_clock:
         from chess_complexity.features.clock import add_clock_features
         frame = add_clock_features(frame)
-    frame["pre_fen"] = frame.groupby("GameNum", sort=False)["FEN"].shift(1)
+    frame["pre_fen"] = (
+        frame["PreFEN"] if "PreFEN" in frame else frame.groupby("GameNum", sort=False)["FEN"].shift(1)
+    )
     dropped = int(frame["pre_fen"].isna().sum())
     frame = frame.dropna(subset=["pre_fen"]).reset_index(drop=True)
 

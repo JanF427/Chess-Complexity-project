@@ -106,6 +106,22 @@ def filter_pre_move_clock(frame: pd.DataFrame, minimum_seconds: float = 30.0) ->
     return kept, {"minimum_pre_move_seconds": float(minimum_seconds), "missing": "excluded", "counts": counts}
 
 
+def _apply_training_row_selector(frame: pd.DataFrame, config: ProjectConfig) -> pd.DataFrame:
+    """Restrict model rows while retaining complete games in the checkpoint for Maia context."""
+    column = config.training_row_selector_column
+    if column is None:
+        return frame
+    if column not in frame:
+        raise TrainingContractError(f"Configured training-row selector is missing: {column}.")
+    selected = frame[column]
+    if selected.isna().any() or not selected.isin([True, False, 0, 1]).all():
+        raise TrainingContractError("Training-row selector must contain only true/false values.")
+    output = frame.loc[selected.astype(bool)].copy()
+    if output.empty:
+        raise TrainingContractError("Training-row selector removed every row.")
+    return output
+
+
 def _pipeline(estimator: Any, *, scale: bool = False) -> Pipeline:
     steps: list[tuple[str, Any]] = [
         ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
@@ -694,6 +710,7 @@ def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path |
     predictors = _load_predictors(checkpoint, frame)
     frame[predictors] = _numeric_features(frame[predictors])
     frame = assign_splits(_target_frame(frame, config), config, split_file)
+    frame = _apply_training_row_selector(frame, config)
     if require_classes:
         _require_classes(frame, config)
     checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
@@ -703,6 +720,7 @@ def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path |
                        "extraction_fingerprint": checkpoint_metadata["extraction_fingerprint"]},
         "feature_order": fingerprint({"columns": predictors}),
         "target": fingerprint(asdict(config.targets)),
+        "training_row_selector": fingerprint({"column": config.training_row_selector_column}),
         "split": fingerprint({"games": frame[["game_id", SPLIT_COLUMN]].drop_duplicates()
                               .sort_values("game_id").to_dict("records")}),
     }

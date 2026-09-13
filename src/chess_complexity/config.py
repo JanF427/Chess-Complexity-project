@@ -103,6 +103,8 @@ class ProjectConfig:
     sample_games_randomly: bool
     game_pool_random_seed: int
     chunk_rows: int
+    training_row_selector_column: str | None
+    maia_context_csv: Path | None
     split: SplitConfig
     features: FeatureConfig
     targets: TargetConfig
@@ -189,6 +191,14 @@ def load_config(
             _required(data, "game_pool_random_seed", "data")
         ),
         chunk_rows=int(_required(data, "chunk_rows", "data")),
+        training_row_selector_column=(
+            str(data["training_row_selector_column"])
+            if data.get("training_row_selector_column") is not None else None
+        ),
+        maia_context_csv=(
+            resolve_project_path(str(data["maia_context_csv"]), root)
+            if data.get("maia_context_csv") is not None else None
+        ),
         split=SplitConfig(
             train_games=int(_required(split, "train_games", "split")),
             calibration_games=int(
@@ -276,6 +286,10 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         raise ConfigError("data.sample_games must be positive.")
     if config.chunk_rows <= 0:
         raise ConfigError("data.chunk_rows must be positive.")
+    if config.training_row_selector_column is not None and not config.training_row_selector_column.strip():
+        raise ConfigError("data.training_row_selector_column must be nonempty when provided.")
+    if config.maia_context_csv is not None and not config.maia_context_csv.is_relative_to(config.paths.project_root):
+        raise ConfigError("data.maia_context_csv must stay within the project.")
     if not config.features.fen_feature_groups:
         raise ConfigError("features.fen_feature_groups must not be empty.")
     if len(config.features.fen_feature_groups) != len(set(config.features.fen_feature_groups)):
@@ -363,3 +377,5 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
 
     if require_data and not config.paths.data_csv.is_file():
         raise ConfigError(f"Configured dataset does not exist: {config.paths.data_csv}")
+    if require_data and config.maia_context_csv is not None and not config.maia_context_csv.is_file():
+        raise ConfigError(f"Configured Maia context does not exist: {config.maia_context_csv}")
