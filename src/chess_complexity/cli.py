@@ -108,12 +108,13 @@ def build_parser() -> argparse.ArgumentParser:
     strategy_parser.add_argument("--time-budget-minutes", type=float, required=True)
     strategy_parser.add_argument("--preparation-budget-minutes", type=float, default=5.0)
     explain_parser = subparsers.add_parser(
-        "explain-models", help="Create a bounded TreeSHAP explanation report for two comparable LightGBM runs.",
+        "explain-models", help="Create a bounded TreeSHAP report for one or two compatible LightGBM runs, including Maia.",
     )
-    explain_parser.add_argument("--model-runs", type=Path, nargs=2, required=True,
-                                metavar=("CFO_RUN", "RANDOM_RUN"))
+    explain_parser.add_argument("--model-runs", type=Path, nargs="+", required=True, metavar="RUN")
+    explain_parser.add_argument("--feature-extension", type=Path,
+                                help="Relocate the same sealed Maia feature cache recorded by the model.")
     explain_parser.add_argument("--checkpoint", type=Path, required=True,
-                                help="Exact compatible checkpoint used by both model runs.")
+                                help="Exact compatible checkpoint used by the selected model runs.")
     explain_parser.add_argument("--sample-size", type=int, default=1000)
     explain_parser.add_argument("--sample-seed", type=int, default=46)
     explain_parser.add_argument("--time-budget-minutes", type=float, default=20.0)
@@ -277,7 +278,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             directory = explain_models(
                 tuple(args.model_runs), args.checkpoint, config, sample_size=args.sample_size,
                 sample_seed=args.sample_seed, time_budget_minutes=args.time_budget_minutes,
-                worker_threads=args.worker_threads,
+                worker_threads=args.worker_threads, feature_extension=args.feature_extension,
             )
             print(f"SHAP explanation report: {directory}")
             return 0

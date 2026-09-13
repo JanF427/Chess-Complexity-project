@@ -115,6 +115,89 @@ def test_synthetic_report_reconstructs_missing_values_and_all_five_classes(saved
     assert not list(directory.parent.glob(".shap-*"))
 
 
+def test_single_maia_report_uses_sealed_cache_and_preserves_feature_order(saved_runs, monkeypatch, tmp_path):
+    from chess_complexity.maia import extension as ext
+    from chess_complexity.maia.adapter import upstream_pin
+    from chess_complexity.maia.features import EXTENSION_COLUMNS, KEYS
+
+    runs, checkpoint, frame, config = saved_runs
+    run = runs[0]
+    base_columns = ["a", "b"]
+    columns = base_columns + EXTENSION_COLUMNS
+    rng = np.random.default_rng(19)
+    extra = pd.DataFrame(rng.normal(size=(len(frame), len(EXTENSION_COLUMNS))), columns=EXTENSION_COLUMNS)
+    extra.loc[::7, "own_pre_move_clock_seconds"] = np.nan
+    augmented = pd.concat([frame, extra], axis=1)
+    labels = reporting._class_labels(frame.raw_cpl, config)
+    split = pd.read_csv(run / "split_game_ids.csv")
+    train = frame.game_id.isin(split.loc[split.preassigned_data_split == "train", "game_id"])
+    calibration = frame.game_id.isin(split.loc[split.preassigned_data_split == "calibration", "game_id"])
+    reg = LGBMRegressor(n_estimators=4, num_leaves=4, min_child_samples=2, n_jobs=1, verbosity=-1)
+    raw = LGBMClassifier(n_estimators=4, num_leaves=4, min_child_samples=2, n_jobs=1, verbosity=-1)
+    reg.fit(augmented.loc[train, columns], np.log1p(frame.loc[train, "raw_cpl"]))
+    raw.fit(augmented.loc[train, columns], labels[train])
+    calibrated = CalibratedClassifierCV(FrozenEstimator(raw), method="sigmoid")
+    calibrated.fit(augmented.loc[calibration, columns], labels[calibration])
+    for name, model in [("regression_model.joblib", reg), ("classification_raw_model.joblib", raw),
+                        ("classification_calibrated_model.joblib", calibrated)]:
+        joblib.dump(model, run / name)
+    pd.DataFrame({"column": columns}).to_csv(run / "feature_columns.csv", index=False)
+    parent = json.loads((checkpoint / METADATA_NAME).read_text())
+    parent["extraction_fingerprint"] = "synthetic"
+    (checkpoint / METADATA_NAME).write_text(json.dumps(parent))
+    cache = tmp_path / "relocated-cache"
+    cache.mkdir()
+    context = frame[KEYS]
+    context.to_pickle(cache / "context.pkl")
+    ext.write_json(cache / "identity.json", {
+        "parent_sha256": parent["checkpoint_sha256"], "parent_extraction_fingerprint": "synthetic",
+        "settings": ext.extraction_settings(), "upstream": upstream_pin(),
+        "keys": ext.key_digest(context), "row_count": len(context), "batch_size": len(context),
+    })
+    pd.to_pickle({"features": augmented[KEYS + EXTENSION_COLUMNS], "moves": [None] * len(frame)},
+                 cache / "batch_000000.pkl")
+    ext.write_json(cache / "batch_000000.json", {
+        "sha256": sha256_file(cache / "batch_000000.pkl"), "keys": ext.key_digest(context),
+    })
+    ext.write_json(cache / "completion.json", {
+        "status": "complete", "files": {p.name: sha256_file(p) for p in cache.iterdir()},
+    })
+    metadata = json.loads((run / "training_config.json").read_text())
+    metadata["feature_count"] = len(columns)
+    metadata["tuning"] = None
+    metadata["identities"]["feature_order"] = fingerprint({"columns": columns})
+    metadata["identities"]["feature_extension"] = {
+        "path": str(tmp_path / "old-cache"), "columns": EXTENSION_COLUMNS,
+        "settings": ext.extraction_settings(), "dependency": {"upstream": upstream_pin()},
+        "seal_sha256": sha256_file(cache / "completion.json"),
+    }
+    (run / "training_config.json").write_text(json.dumps(metadata))
+    _seal(run)
+    monkeypatch.setattr(reporting, "load_checkpoint", lambda *_: frame.copy())
+    monkeypatch.setattr(reporting, "_run_worker", _inline_worker)
+    for name in ("_global_chart", "_direction_chart", "_local_chart"):
+        monkeypatch.setattr(reporting, name, lambda *args: None)
+    directory = reporting.explain_models((run,), checkpoint, config, sample_size=60,
+                                         worker_threads=1, feature_extension=cache)
+    sampled = pd.read_csv(directory / "sampled_features.csv")
+    expected = augmented.set_index(KEYS).loc[pd.MultiIndex.from_frame(sampled[KEYS]), columns]
+    np.testing.assert_allclose(sampled[columns], expected, equal_nan=True)
+    assert sampled.columns.tolist() == KEYS + columns
+    assert pd.read_csv(directory / "model_comparison.csv").empty
+    assert json.loads((directory / "verification.json").read_text())[run.name]["status"] == "passed"
+    provenance = json.loads((directory / "provenance.json").read_text())
+    assert provenance["feature_extension"] == str(cache.resolve())
+    assert provenance["feature_order"] == columns
+    assert "Single-model explanation" in (directory / "report.html").read_text(encoding="utf-8")
+    assert len(pd.read_csv(directory / "local_contributions.csv")) == 10 * 6 * len(columns)
+    # A corrupt completed cache must fail before explanations are generated.
+    with (cache / "batch_000000.pkl").open("ab") as artifact:
+        artifact.write(b"corrupt")
+    with pytest.raises(TrainingContractError, match="seal is corrupt"):
+        reporting.explain_models((run,), checkpoint, config, sample_size=60,
+                                 worker_threads=1, feature_extension=cache)
+
+
 @pytest.mark.parametrize("corruption", ["hash", "split", "outer", "target", "classes", "feature_order"])
 def test_rejects_corrupt_or_inconsistent_saved_artifacts(saved_runs, corruption):
     runs, checkpoint, frame, config = saved_runs
