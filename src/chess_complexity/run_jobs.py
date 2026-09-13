@@ -187,10 +187,11 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         state.update({"phase": "probe_workers_complete", "worker_results": results})
         time.sleep(12)  # Verify survival across launcher exit and a controller heartbeat.
         return True
-    if launch["mode"] in {"maia-pilot", "maia-full", "maia-benchmark"}:
+    if launch["mode"] in {"maia-pilot", "maia-full", "maia-benchmark", "maia-extract"}:
         from chess_complexity.maia.experiment import supervised
-        mode = {"maia-pilot": "pilot", "maia-full": "full", "maia-benchmark": "benchmark"}[launch["mode"]]
-        extension = (directory / "maia_extension" if mode in {"pilot", "full"}
+        mode = {"maia-pilot": "pilot", "maia-full": "full", "maia-benchmark": "benchmark",
+                "maia-extract": "standalone"}[launch["mode"]]
+        extension = (directory / "maia_extension" if mode in {"pilot", "full", "standalone"}
                      else Path(launch["feature_extension"]))
         options = {
             "config": config, "checkpoint": Path(launch["checkpoint"]),
@@ -201,6 +202,8 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
             options.update(baseline=Path(launch["baseline_run"]),
                            outer_split=Path(launch["outer_split_file"]),
                            weights=Path(launch["maia_weights"]))
+        elif mode == "standalone":
+            options.update(weights=Path(launch["maia_weights"]))
         complete = supervised(mode, options, launch["benchmark_minutes"], progress=state.update)
         state.update({"phase": "maia_experiment_finished", "extension": str(extension),
                       "comparison": str(directory / "maia_comparison")})
@@ -302,6 +305,8 @@ def _validate_strategy_inputs(mode: str, checkpoint: Any, outer_split_file: Any,
             raise ValueError("This benchmark requires an exact checkpoint and outer split file.")
         if not Path(checkpoint).is_dir() or not Path(outer_split_file).is_file():
             raise ValueError("Benchmark checkpoint directory or outer split file does not exist.")
+    if mode == "maia-extract" and (checkpoint is None or not Path(checkpoint).is_dir()):
+        raise ValueError("Standalone Maia extraction requires an exact checkpoint directory.")
     if mode == "automl" and (inner_split_file is None or not Path(inner_split_file).is_file()):
         raise ValueError("AutoML requires the saved T-04b inner split file.")
     if mode == "tuning-method-benchmark" and (
@@ -332,6 +337,9 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
     if mode == "maia-full" and (baseline_run is None or maia_weights is None
                                 or not baseline_run.is_dir() or not maia_weights.is_file()):
         raise ValueError("Full Maia experiment requires a reference run and local weights.")
+    if mode == "maia-extract" and (checkpoint is None or maia_weights is None
+                                   or not checkpoint.is_dir() or not maia_weights.is_file()):
+        raise ValueError("Standalone Maia extraction requires an exact checkpoint and local weights.")
     if mode == "maia-benchmark" and (checkpoint is None or feature_extension is None
                                      or not checkpoint.is_dir() or not feature_extension.is_dir()):
         raise ValueError("Maia benchmark requires an exact checkpoint and completed extension.")
@@ -403,7 +411,7 @@ def main() -> int:
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
     launch_parser.add_argument(
-        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-stockfish-pilot"),
+        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-stockfish-pilot"),
         default="extract-benchmark",
     )
     launch_parser.add_argument("--checkpoint", type=Path)

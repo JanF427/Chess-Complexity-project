@@ -35,6 +35,18 @@ explicitly for downstream preparation, never a new random outer split. The
 existing Maia benchmark's reference-run contract still needs a compatible
 balanced inner-development setup before this new population can be trained.
 
+Because the training rows are balanced while the calibration and test rows keep
+their natural frequencies, raw model probabilities have a 20%-per-class prior.
+Before reporting category probabilities, estimate the natural class prior from
+the calibration games and apply prior correction:
+
+`p_natural(k|x) ∝ p_balanced(k|x) * pi_natural(k) / 0.2`
+
+Keep raw balanced probabilities in the report, compare them with the prior-
+adjusted probabilities on the untouched test games, and do not assume sigmoid
+calibration improves them. Prior correction is a population adjustment, not a
+new hyperparameter search.
+
 Validation covers actual chess transitions and Maia history equivalence across
 chunk boundaries, missing clocks, context config parsing, checkpoint reload,
 and supervised launcher behavior. Data and generated artifacts stay local.

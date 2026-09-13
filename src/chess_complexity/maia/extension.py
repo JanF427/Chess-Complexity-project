@@ -10,7 +10,13 @@ from pathlib import Path
 import chess
 import pandas as pd
 
-from chess_complexity.checkpoints import METADATA_NAME, fingerprint, load_checkpoint, sha256_file
+from chess_complexity.checkpoints import (
+    METADATA_NAME,
+    fingerprint,
+    load_checkpoint,
+    sha256_file,
+    source_identity,
+)
 from chess_complexity.features.clock import CLOCK_FEATURE_COLUMNS, add_clock_features
 from chess_complexity.maia.adapter import MaiaAdapter, upstream_pin
 from chess_complexity.maia.features import (
@@ -81,6 +87,24 @@ def prepare_reference(checkpoint, config, baseline, outer_split, pilot):
         raise ValueError("Checkpoint lacks selected games.")
     key_digest(frame)
     return frame, inner.sort_values("game_id").reset_index(drop=True), saved, metadata
+
+
+def prepare_standalone(checkpoint, config):
+    """Load every immutable checkpoint row without requiring a prior model run.
+
+    This is used when the selected feature checkpoint is a deliberately balanced
+    training population.  Maia history still comes only from the separately
+    recorded complete-game context source.
+    """
+    parent = read_json(checkpoint / METADATA_NAME)
+    frame = load_checkpoint(checkpoint, config).sort_values(KEYS).reset_index(drop=True)
+    key_digest(frame)
+    context_path = config.maia_context_csv or config.paths.data_csv
+    context_header = pd.read_csv(context_path, nrows=0).columns.tolist()
+    context_identity = source_identity(context_path, context_header)
+    if parent["extraction"].get("maia_context_source") != context_identity:
+        raise ValueError("Configured complete-game Maia context differs from the parent checkpoint.")
+    return frame, parent, context_identity
 
 
 def build_context(frame: pd.DataFrame, source: pd.DataFrame) -> pd.DataFrame:
@@ -170,27 +194,12 @@ def _load_batch(directory, index, expected_keys):
     return value
 
 
-def extract(checkpoint, config, baseline, outer_split, output, weights, *, pilot=True,
-            batch_size=128, deadline=float("inf"), progress=lambda event: None):
+def _extract_resolved(frame, parent, config, output, weights, identity, *, split=None,
+                      batch_size=128, deadline=float("inf"), progress=lambda event: None):
     if batch_size < 1:
         raise ValueError("Batch size must be positive.")
     started = time.monotonic()
-    frame, split, _saved, parent = prepare_reference(checkpoint, config, baseline, outer_split, pilot)
     output.mkdir(parents=True, exist_ok=True)
-    identity = {"parent_sha256": parent["checkpoint_sha256"],
-                "parent_extraction_fingerprint": parent["extraction_fingerprint"],
-                "parent_metadata_sha256": sha256_file(checkpoint / METADATA_NAME),
-                "baseline_manifest_sha256": sha256_file(baseline / "artifact_manifest.json"),
-                "baseline_run": str(baseline.resolve()), "outer_split": str(outer_split.resolve()),
-                "keys": key_digest(frame), "split": split_digest(split), "pilot": pilot,
-                "settings": extraction_settings(), "upstream": upstream_pin(),
-                "batch_size": batch_size, "row_count": len(frame),
-                "source": parent["source"], "base_columns": parent["predictor_columns"],
-                "date_evidence": {"source_date_columns": [c for c in parent["source"]["columns"]
-                                                          if "date" in c.lower()],
-                                  "maia_training_period": upstream_pin()["training_period"],
-                                  "status": "preliminary", "overlap_excluded": False,
-                                  "reason": "No verified game-date range establishes non-overlap."}}
     if (output / "identity.json").exists():
         if read_json(output / "identity.json") != identity:
             raise ValueError("Extension resume identity differs; create a new artifact.")
@@ -198,7 +207,8 @@ def extract(checkpoint, config, baseline, outer_split, output, weights, *, pilot
         if any(output.iterdir()):
             raise ValueError("New extension directory must be empty.")
         write_json(output / "identity.json", identity)
-        split.to_csv(output / "split_game_ids.csv", index=False)
+        if split is not None:
+            split.to_csv(output / "split_game_ids.csv", index=False)
     if (output / "completion.json").exists():
         load_extension(output, frame, parent)
         return output
@@ -260,6 +270,48 @@ def extract(checkpoint, config, baseline, outer_split, output, weights, *, pilot
                                            "elapsed_seconds": time.monotonic() - started})
     load_extension(output, frame, parent)
     return output
+
+
+def extract(checkpoint, config, baseline, outer_split, output, weights, *, pilot=True,
+            batch_size=128, deadline=float("inf"), progress=lambda event: None):
+    frame, split, _saved, parent = prepare_reference(checkpoint, config, baseline, outer_split, pilot)
+    identity = {"parent_sha256": parent["checkpoint_sha256"],
+                "parent_extraction_fingerprint": parent["extraction_fingerprint"],
+                "parent_metadata_sha256": sha256_file(checkpoint / METADATA_NAME),
+                "baseline_manifest_sha256": sha256_file(baseline / "artifact_manifest.json"),
+                "baseline_run": str(baseline.resolve()), "outer_split": str(outer_split.resolve()),
+                "keys": key_digest(frame), "split": split_digest(split), "pilot": pilot,
+                "mode": "reference_partition", "settings": extraction_settings(), "upstream": upstream_pin(),
+                "batch_size": batch_size, "row_count": len(frame),
+                "source": parent["source"], "base_columns": parent["predictor_columns"],
+                "date_evidence": {"source_date_columns": [c for c in parent["source"]["columns"]
+                                                          if "date" in c.lower()],
+                                  "maia_training_period": upstream_pin()["training_period"],
+                                  "status": "preliminary", "overlap_excluded": False,
+                                  "reason": "No verified game-date range establishes non-overlap."}}
+    return _extract_resolved(frame, parent, config, output, weights, identity, split=split,
+                             batch_size=batch_size, deadline=deadline, progress=progress)
+
+
+def extract_standalone(checkpoint, config, output, weights, *, batch_size=128,
+                       deadline=float("inf"), progress=lambda event: None):
+    """Create a sealed Maia sidecar for every row in a compatible checkpoint."""
+    frame, parent, context_identity = prepare_standalone(checkpoint, config)
+    identity = {"parent_sha256": parent["checkpoint_sha256"],
+                "parent_extraction_fingerprint": parent["extraction_fingerprint"],
+                "parent_metadata_sha256": sha256_file(checkpoint / METADATA_NAME),
+                "keys": key_digest(frame), "mode": "standalone_checkpoint",
+                "settings": extraction_settings(), "upstream": upstream_pin(),
+                "batch_size": batch_size, "row_count": len(frame),
+                "source": parent["source"], "maia_context_source": context_identity,
+                "base_columns": parent["predictor_columns"],
+                "date_evidence": {"source_date_columns": [c for c in parent["source"]["columns"]
+                                                          if "date" in c.lower()],
+                                  "maia_training_period": upstream_pin()["training_period"],
+                                  "status": "preliminary", "overlap_excluded": False,
+                                  "reason": "No verified game-date range establishes non-overlap."}}
+    return _extract_resolved(frame, parent, config, output, weights, identity,
+                             batch_size=batch_size, deadline=deadline, progress=progress)
 
 
 def load_extension(directory, expected, parent, *, subset=False):

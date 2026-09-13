@@ -12,6 +12,7 @@ import pandas as pd
 from chess_complexity.checkpoints import fingerprint, sha256_file
 from chess_complexity.maia.extension import (
     extract,
+    extract_standalone,
     extraction_settings,
     join_extension,
     load_extension,
@@ -175,6 +176,10 @@ def _workflow_worker(mode, options, deadline, queue):
                     options["outer_split"], options["extension"], options["weights"],
                     pilot=options.get("pilot", True), batch_size=options.get("batch_size", 128),
                     deadline=deadline, progress=progress)
+        if mode == "standalone":
+            extract_standalone(options["checkpoint"], options["config"], options["extension"],
+                               options["weights"], batch_size=options.get("batch_size", 128),
+                               deadline=deadline, progress=progress)
         if mode in {"benchmark", "pilot", "full"}:
             benchmark(options["checkpoint"], options["config"], options["extension"],
                       options["output"], progress=progress,
@@ -191,7 +196,7 @@ def supervised(mode, options, minutes, *, progress=lambda event: None):
         raise ValueError("A positive finite deadline is required.")
     deadline = time.monotonic() + minutes * 60
     outcome = _run_worker(_workflow_worker, (mode, options, deadline), deadline, progress)
-    evidence = options["extension"] if mode in {"extract", "full"} else options["output"]
+    evidence = options["extension"] if mode in {"extract", "full", "standalone"} else options["output"]
     evidence.mkdir(parents=True, exist_ok=True)
     write_json(evidence / "supervision.json", outcome)
     return outcome["status"] == "complete"

@@ -181,6 +181,33 @@ def test_resumption_corruption_keys_and_base_preservation(tmp_path, monkeypatch)
         ext.load_extension(directory, frame, parent)
 
 
+def test_standalone_extraction_uses_all_checkpoint_rows_without_reference_run(tmp_path, monkeypatch):
+    source, frame = raw_game()
+    checkpoint, directory = tmp_path / "parent", tmp_path / "extension"
+    checkpoint.mkdir()
+    (checkpoint / ext.METADATA_NAME).write_text("{}")
+    parent = {"checkpoint_sha256": "a" * 64, "extraction_fingerprint": "b" * 64,
+              "source": {"columns": list(source)}, "predictor_columns": ["original"]}
+    context_identity = {"path": str((tmp_path / "context.csv").resolve()), "sha256": "c" * 64,
+                        "size_bytes": 1, "modified_ns": 1, "columns": list(source)}
+    monkeypatch.setattr(ext, "prepare_standalone", lambda *a: (frame, parent, context_identity))
+    monkeypatch.setattr(ext, "scan_context", lambda *a: ext.build_context(frame, source))
+    class FakeAdapter:
+        def __init__(self, *args, **kwargs):
+            self.provenance = {"upstream": ext.upstream_pin()}
+        def predict(self, positions):
+            return [{m.uci(): 1 / chess.Board(p.fen).legal_moves.count()
+                     for m in chess.Board(p.fen).legal_moves} for p in positions]
+    monkeypatch.setattr(ext, "MaiaAdapter", FakeAdapter)
+    config = SimpleNamespace(runtime=SimpleNamespace(worker_threads=1))
+    ext.extract_standalone(checkpoint, config, directory, tmp_path / "weights.pt", batch_size=2)
+    identity = ext.read_json(directory / "identity.json")
+    assert identity["mode"] == "standalone_checkpoint"
+    assert identity["row_count"] == len(frame)
+    assert not (directory / "split_game_ids.csv").exists()
+    assert len(ext.load_extension(directory, frame, parent)) == len(frame)
+
+
 def test_weighted_ap_and_paired_intervals():
     y = np.array([0., 1., 1., 0., 1.])
     p = np.array([.1, .4, .4, .8, .2])
