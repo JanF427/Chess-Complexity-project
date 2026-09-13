@@ -87,6 +87,25 @@ class TrainingContractError(ValueError):
     """Raised when a checkpoint, split, or saved model cannot be used safely."""
 
 
+def filter_pre_move_clock(frame: pd.DataFrame, minimum_seconds: float = 30.0) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Keep only known pre-move clocks at or above a declared population boundary."""
+    if not math.isfinite(minimum_seconds) or minimum_seconds < 0:
+        raise TrainingContractError("Minimum pre-move clock must be finite and nonnegative.")
+    if "own_pre_move_clock_seconds" not in frame:
+        raise TrainingContractError("Clock-filtered training requires own_pre_move_clock_seconds.")
+    clock = pd.to_numeric(frame["own_pre_move_clock_seconds"], errors="coerce")
+    kept = frame.loc[clock.ge(minimum_seconds)].copy()
+    if kept.empty:
+        raise TrainingContractError("Clock filter removed every training row.")
+    counts = {split: {
+        "assigned_games": int(frame.loc[frame[SPLIT_COLUMN] == split, "game_id"].nunique()),
+        "retained_games": int(kept.loc[kept[SPLIT_COLUMN] == split, "game_id"].nunique()),
+        "assigned_rows": int((frame[SPLIT_COLUMN] == split).sum()),
+        "retained_rows": int((kept[SPLIT_COLUMN] == split).sum()),
+    } for split in SPLITS}
+    return kept, {"minimum_pre_move_seconds": float(minimum_seconds), "missing": "excluded", "counts": counts}
+
+
 def _pipeline(estimator: Any, *, scale: bool = False) -> Pipeline:
     steps: list[tuple[str, Any]] = [
         ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),

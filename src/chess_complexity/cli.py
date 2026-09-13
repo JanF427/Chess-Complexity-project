@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -141,7 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
     predict_parser.add_argument("--allow-history-padding", action="store_true")
     predict_parser.add_argument("--maia-weights", type=Path, help="Relocated pinned Maia weights.")
     search_parser.add_argument("--feature-extension", type=Path)
-    for command in ("extract-maia-features", "benchmark-maia"):
+    for command in ("extract-maia-features", "benchmark-maia", "extract-maia-stockfish-features"):
         sub = subparsers.add_parser(command)
         sub.add_argument("--checkpoint", type=Path, required=True)
         sub.add_argument("--feature-extension", type=Path, required=True)
@@ -152,9 +153,17 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--maia-weights", type=Path, required=True)
             sub.add_argument("--full", action="store_true", help="All saved inner games; default is pilot games.")
             sub.add_argument("--batch-size", type=int, default=128)
-        else:
+        elif command == "benchmark-maia":
             sub.add_argument("--output", type=Path, required=True)
             sub.add_argument("--bootstrap-repeats", type=int, default=500)
+        else:
+            sub.add_argument("--maia-extension", type=Path, required=True)
+            sub.add_argument("--engine", type=Path, required=True)
+            sub.add_argument("--nodes", type=int, default=100_000)
+            sub.add_argument("--workers", type=int, default=12)
+            sub.add_argument("--hash-mb", type=int, default=256)
+            sub.add_argument("--pilot-positions", type=int, default=50)
+            sub.add_argument("--seed", type=int, default=42)
     predict_parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -171,6 +180,7 @@ def _print_workflow_status() -> None:
     print("  benchmark-tuning-methods compare corrected FLAML CFO and random search")
     print("  extract-maia-features create or resume a frozen Maia feature extension")
     print("  benchmark-maia compare saved LightGBM parameters with cached Maia/context features")
+    print("  extract-maia-stockfish-features create/resume sealed Maia-weighted Stockfish band features")
     print("  explain-models   create global and local TreeSHAP reports for comparable LightGBM runs")
     print("  predict-fen       score a supplied position with a saved model")
     print("  search-fens       rank checkpoint positions by move-error probability")
@@ -202,6 +212,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 complete = supervised(mode, options, args.time_budget_minutes,
                                       progress=lambda event: print(json.dumps(event), flush=True))
             return 0 if complete else 1
+        if args.command == "extract-maia-stockfish-features":
+            from chess_complexity.maia.stockfish import extract
+            import json
+            from chess_complexity.run_jobs import run_lock
+            bands = [band.__dict__ for band in config.targets.bands]
+            with run_lock(config.paths.logs_dir / "supervised_run.lock"):
+                output = extract(args.maia_extension, args.feature_extension, args.engine, bands,
+                                 nodes=args.nodes, workers=args.workers, hash_mb=args.hash_mb,
+                                 pilot_positions=args.pilot_positions, seed=args.seed,
+                                 deadline=time.monotonic() + args.time_budget_minutes * 60,
+                                 progress=lambda event: print(json.dumps(event), flush=True))
+            print(f"Stockfish feature extension: {output}")
+            return 0
         if args.command == "validate-config":
             validate_config(config, require_data=args.require_data)
             print(f"Configuration valid: {config.source_file}")
