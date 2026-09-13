@@ -1,0 +1,30 @@
+{
+  "project_root": "C:\\Users\\Jan\\Desktop\\Chess_AI_project",
+  "config_source": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\configs\\maia_pilot.toml",
+  "extraction_workers": 12,
+  "benchmark_minutes": 30.0,
+  "mode": "maia-stockfish-pilot",
+  "checkpoint": null,
+  "outer_split_file": null,
+  "inner_split_file": null,
+  "tuning_folds_file": null,
+  "baseline_run": null,
+  "maia_weights": null,
+  "feature_extension": null,
+  "maia_extension": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\logs\\run_jobs\\20260912_232338Z_7b6bacf6\\maia_extension",
+  "stockfish_engine": "C:\\Users\\Jan\\Desktop\\Chess\\stockfish\\stockfish-19-universal\\stockfish\\stockfish-windows-x86-64-universal.exe",
+  "stockfish_nodes": 100000,
+  "stockfish_hash_mb": 256,
+  "stockfish_stability_nodes": 500000,
+  "stockfish_policy_mass": 0.95,
+  "pilot_positions": 50,
+  "lock_file": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\logs\\supervised_run.lock",
+  "command": [
+    "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\.venv\\Scripts\\python.exe",
+    "-u",
+    "-m",
+    "chess_complexity.run_jobs",
+    "run",
+    "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\logs\\run_jobs\\20260913_090443Z_460b1ace"
+  ]
+}

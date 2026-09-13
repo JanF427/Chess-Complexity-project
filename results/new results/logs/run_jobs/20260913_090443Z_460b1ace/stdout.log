@@ -1,0 +1,77 @@
+{"time": "2026-09-13T09:04:43+00:00", "phase": "controller_started", "job_object": true}
+{"time": "2026-09-13T09:04:45+00:00", "status": "running", "resources": {"logical_cpus": 16, "free_disk_bytes": 313355304960, "device": "cpu", "python": "3.12.14 (main, Aug 14 2026, 15:40:22) [MSC v.1944 64 bit (AMD64)]", "executable": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\.venv\\Scripts\\python.exe", "total_memory_bytes": 66157654016, "available_memory_bytes": 44257902592}}
+{"time": "2026-09-13T09:04:48+00:00", "phase": "maia_stockfish_features", "completed_rows": 1, "total_rows": 50, "elapsed_seconds": 0.9219999999913853}
+{"time": "2026-09-13T09:04:48+00:00", "phase": "maia_stockfish_features", "completed_rows": 2, "total_rows": 50, "elapsed_seconds": 0.9539999999979045}
+{"time": "2026-09-13T09:04:48+00:00", "phase": "maia_stockfish_features", "completed_rows": 3, "total_rows": 50, "elapsed_seconds": 0.9849999999860302}
+{"time": "2026-09-13T09:04:48+00:00", "phase": "maia_stockfish_features", "completed_rows": 4, "total_rows": 50, "elapsed_seconds": 1.0320000000065193}
+{"time": "2026-09-13T09:04:48+00:00", "phase": "maia_stockfish_features", "completed_rows": 5, "total_rows": 50, "elapsed_seconds": 1.0940000000118744}
+{"time": "2026-09-13T09:04:48+00:00", "phase": "maia_stockfish_features", "completed_rows": 6, "total_rows": 50, "elapsed_seconds": 1.1570000000065193}
+{"time": "2026-09-13T09:04:48+00:00", "phase": "maia_stockfish_features", "completed_rows": 7, "total_rows": 50, "elapsed_seconds": 1.4070000000065193}
+{"time": "2026-09-13T09:04:49+00:00", "phase": "maia_stockfish_features", "completed_rows": 8, "total_rows": 50, "elapsed_seconds": 1.562999999994645}
+{"time": "2026-09-13T09:04:49+00:00", "phase": "maia_stockfish_features", "completed_rows": 9, "total_rows": 50, "elapsed_seconds": 2.062999999994645}
+{"time": "2026-09-13T09:04:49+00:00", "phase": "maia_stockfish_features", "completed_rows": 10, "total_rows": 50, "elapsed_seconds": 2.0789999999979045}
+{"time": "2026-09-13T09:04:49+00:00", "phase": "maia_stockfish_features", "completed_rows": 11, "total_rows": 50, "elapsed_seconds": 2.0940000000118744}
+{"time": "2026-09-13T09:04:49+00:00", "phase": "maia_stockfish_features", "completed_rows": 12, "total_rows": 50, "elapsed_seconds": 2.4219999999913853}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 13, "total_rows": 50, "elapsed_seconds": 3.437999999994645}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 14, "total_rows": 50, "elapsed_seconds": 3.5160000000032596}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 15, "total_rows": 50, "elapsed_seconds": 3.7190000000118744}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 16, "total_rows": 50, "elapsed_seconds": 3.7820000000065193}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 17, "total_rows": 50, "elapsed_seconds": 3.8440000000118744}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 18, "total_rows": 50, "elapsed_seconds": 3.8910000000032596}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 19, "total_rows": 50, "elapsed_seconds": 4.01600000000326}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 20, "total_rows": 50, "elapsed_seconds": 4.187999999994645}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 21, "total_rows": 50, "elapsed_seconds": 4.219000000011874}
+{"time": "2026-09-13T09:04:51+00:00", "phase": "maia_stockfish_features", "completed_rows": 22, "total_rows": 50, "elapsed_seconds": 4.35999999998603}
+{"time": "2026-09-13T09:04:52+00:00", "phase": "maia_stockfish_features", "completed_rows": 23, "total_rows": 50, "elapsed_seconds": 4.782000000006519}
+{"time": "2026-09-13T09:04:52+00:00", "phase": "maia_stockfish_features", "completed_rows": 24, "total_rows": 50, "elapsed_seconds": 5.0}
+{"time": "2026-09-13T09:04:53+00:00", "phase": "maia_stockfish_features", "completed_rows": 25, "total_rows": 50, "elapsed_seconds": 5.937999999994645}
+{"time": "2026-09-13T09:04:53+00:00", "phase": "maia_stockfish_features", "completed_rows": 26, "total_rows": 50, "elapsed_seconds": 6.157000000006519}
+{"time": "2026-09-13T09:04:53+00:00", "phase": "maia_stockfish_features", "completed_rows": 27, "total_rows": 50, "elapsed_seconds": 6.187999999994645}
+{"time": "2026-09-13T09:04:53+00:00", "heartbeat": true}
+{"time": "2026-09-13T09:04:53+00:00", "phase": "maia_stockfish_features", "completed_rows": 28, "total_rows": 50, "elapsed_seconds": 6.26600000000326}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 29, "total_rows": 50, "elapsed_seconds": 6.437999999994645}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 30, "total_rows": 50, "elapsed_seconds": 6.5789999999979045}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 31, "total_rows": 50, "elapsed_seconds": 6.7039999999979045}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 32, "total_rows": 50, "elapsed_seconds": 6.75}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 33, "total_rows": 50, "elapsed_seconds": 6.782000000006519}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 34, "total_rows": 50, "elapsed_seconds": 6.907000000006519}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 35, "total_rows": 50, "elapsed_seconds": 6.969000000011874}
+{"time": "2026-09-13T09:04:54+00:00", "phase": "maia_stockfish_features", "completed_rows": 36, "total_rows": 50, "elapsed_seconds": 7.046999999991385}
+{"time": "2026-09-13T09:04:55+00:00", "phase": "maia_stockfish_features", "completed_rows": 37, "total_rows": 50, "elapsed_seconds": 8.26600000000326}
+{"time": "2026-09-13T09:04:55+00:00", "phase": "maia_stockfish_features", "completed_rows": 38, "total_rows": 50, "elapsed_seconds": 8.312999999994645}
+{"time": "2026-09-13T09:04:55+00:00", "phase": "maia_stockfish_features", "completed_rows": 39, "total_rows": 50, "elapsed_seconds": 8.35999999998603}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 40, "total_rows": 50, "elapsed_seconds": 8.53200000000652}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 41, "total_rows": 50, "elapsed_seconds": 8.578999999997905}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 42, "total_rows": 50, "elapsed_seconds": 8.76600000000326}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 43, "total_rows": 50, "elapsed_seconds": 8.796999999991385}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 44, "total_rows": 50, "elapsed_seconds": 8.828999999997905}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 45, "total_rows": 50, "elapsed_seconds": 8.969000000011874}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 46, "total_rows": 50, "elapsed_seconds": 9.0}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 47, "total_rows": 50, "elapsed_seconds": 9.312999999994645}
+{"time": "2026-09-13T09:04:56+00:00", "phase": "maia_stockfish_features", "completed_rows": 48, "total_rows": 50, "elapsed_seconds": 9.344000000011874}
+{"time": "2026-09-13T09:04:57+00:00", "phase": "maia_stockfish_features", "completed_rows": 49, "total_rows": 50, "elapsed_seconds": 10.03200000000652}
+{"time": "2026-09-13T09:04:57+00:00", "phase": "maia_stockfish_features", "completed_rows": 50, "total_rows": 50, "elapsed_seconds": 10.14100000000326}
+{"time": "2026-09-13T09:05:01+00:00", "phase": "maia_stockfish_features", "completed_rows": 1, "total_rows": 10, "elapsed_seconds": 1.0940000000118744}
+{"time": "2026-09-13T09:05:01+00:00", "phase": "maia_stockfish_features", "completed_rows": 2, "total_rows": 10, "elapsed_seconds": 1.172000000020489}
+{"time": "2026-09-13T09:05:01+00:00", "phase": "maia_stockfish_features", "completed_rows": 3, "total_rows": 10, "elapsed_seconds": 1.2660000000032596}
+{"time": "2026-09-13T09:05:01+00:00", "phase": "maia_stockfish_features", "completed_rows": 4, "total_rows": 10, "elapsed_seconds": 1.5160000000032596}
+{"time": "2026-09-13T09:05:01+00:00", "phase": "maia_stockfish_features", "completed_rows": 5, "total_rows": 10, "elapsed_seconds": 1.8280000000086147}
+{"time": "2026-09-13T09:05:02+00:00", "phase": "maia_stockfish_features", "completed_rows": 6, "total_rows": 10, "elapsed_seconds": 2.8440000000118744}
+{"time": "2026-09-13T09:05:03+00:00", "phase": "maia_stockfish_features", "completed_rows": 7, "total_rows": 10, "elapsed_seconds": 3.5780000000086147}
+{"time": "2026-09-13T09:05:03+00:00", "heartbeat": true}
+{"time": "2026-09-13T09:05:05+00:00", "phase": "maia_stockfish_features", "completed_rows": 8, "total_rows": 10, "elapsed_seconds": 5.64100000000326}
+{"time": "2026-09-13T09:05:05+00:00", "phase": "maia_stockfish_features", "completed_rows": 9, "total_rows": 10, "elapsed_seconds": 5.703000000008615}
+{"time": "2026-09-13T09:05:07+00:00", "phase": "maia_stockfish_features", "completed_rows": 10, "total_rows": 10, "elapsed_seconds": 7.062999999994645}
+{"time": "2026-09-13T09:05:10+00:00", "phase": "maia_stockfish_features", "completed_rows": 1, "total_rows": 10, "elapsed_seconds": 1.1410000000032596}
+{"time": "2026-09-13T09:05:10+00:00", "phase": "maia_stockfish_features", "completed_rows": 2, "total_rows": 10, "elapsed_seconds": 1.187999999994645}
+{"time": "2026-09-13T09:05:12+00:00", "phase": "maia_stockfish_features", "completed_rows": 3, "total_rows": 10, "elapsed_seconds": 3.0160000000032596}
+{"time": "2026-09-13T09:05:13+00:00", "phase": "maia_stockfish_features", "completed_rows": 4, "total_rows": 10, "elapsed_seconds": 4.25}
+{"time": "2026-09-13T09:05:13+00:00", "heartbeat": true}
+{"time": "2026-09-13T09:05:14+00:00", "phase": "maia_stockfish_features", "completed_rows": 5, "total_rows": 10, "elapsed_seconds": 4.812999999994645}
+{"time": "2026-09-13T09:05:14+00:00", "phase": "maia_stockfish_features", "completed_rows": 6, "total_rows": 10, "elapsed_seconds": 5.297000000020489}
+{"time": "2026-09-13T09:05:14+00:00", "phase": "maia_stockfish_features", "completed_rows": 7, "total_rows": 10, "elapsed_seconds": 5.610000000015134}
+{"time": "2026-09-13T09:05:15+00:00", "phase": "maia_stockfish_features", "completed_rows": 8, "total_rows": 10, "elapsed_seconds": 6.235000000015134}
+{"time": "2026-09-13T09:05:15+00:00", "phase": "maia_stockfish_features", "completed_rows": 9, "total_rows": 10, "elapsed_seconds": 6.594000000011874}
+{"time": "2026-09-13T09:05:16+00:00", "phase": "maia_stockfish_features", "completed_rows": 10, "total_rows": 10, "elapsed_seconds": 7.547000000020489}
+{"time": "2026-09-13T09:05:17+00:00", "phase": "maia_stockfish_pilot_finished", "extension": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\logs\\run_jobs\\20260913_090443Z_460b1ace\\maia_stockfish_extension"}
+{"time": "2026-09-13T09:05:17+00:00", "status": "complete", "phase": "finished"}

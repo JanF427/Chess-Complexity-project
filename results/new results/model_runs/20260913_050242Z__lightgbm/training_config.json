@@ -1,0 +1,450 @@
+{
+  "run_version": 1,
+  "created_at": "2026-09-13T05:04:07+00:00",
+  "model_family": "lightgbm",
+  "classification_strategy": "multiclass",
+  "probability_semantics": "five mutually exclusive multiclass probabilities",
+  "checkpoint": {
+    "path": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\model_runs\\20260912_113554Z__feature_checkpoint",
+    "sha256": "1a2665018ad6bbca1e5f72a675c30c18c2f4e17d8112a994c15517c1f45f359b",
+    "extraction_fingerprint": "eb7d237193ca6181a055684e318281e8c0fdfe75288d07bf9729bf655467def6"
+  },
+  "identities": {
+    "checkpoint": {
+      "path": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\model_runs\\20260912_113554Z__feature_checkpoint",
+      "sha256": "1a2665018ad6bbca1e5f72a675c30c18c2f4e17d8112a994c15517c1f45f359b",
+      "extraction_fingerprint": "eb7d237193ca6181a055684e318281e8c0fdfe75288d07bf9729bf655467def6"
+    },
+    "feature_order": "060b1393efafb838d946e3864af1e0b5850a365650c853f76c815d91166e130f",
+    "target": "a6ed7570f42dbee4fb66a164c2ccf4a4fac818f203a5bece81647cbac6bb759c",
+    "split": "2f5018c5386c13c139d0c7cffe7703f7e3c3a2ca712d93d3df2b4caaddd893b3",
+    "outer_split": "abf32d5087b14c812331c71c267df77bda8283a5fbe0fd634fcbb0d44ba901ed",
+    "t05": {
+      "inner_split_file": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\comparisons\\20260912_131045Z_9c05c9d6__lightgbm_classification_strategies\\inner_split_game_ids.csv",
+      "fold_seed": 45,
+      "folds": 3,
+      "outer_holdouts": [
+        "calibration",
+        "test"
+      ]
+    },
+    "maia_experiment": {
+      "baseline_run": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\model_runs\\20260912_182719Z__lightgbm",
+      "baseline_manifest_sha256": "58692d14cbbff384753294c3d30dd4b6c0ed0ccee957e33d7dbff46ec599161a",
+      "pilot": false,
+      "tuning": false,
+      "date_evidence": {
+        "source_date_columns": [],
+        "maia_training_period": [
+          "2023-01",
+          "2025-07"
+        ],
+        "status": "preliminary",
+        "overlap_excluded": false,
+        "reason": "No verified game-date range establishes non-overlap."
+      }
+    },
+    "feature_extension": {
+      "path": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\logs\\run_jobs\\20260912_232338Z_7b6bacf6\\maia_extension",
+      "settings": {
+        "version": 1,
+        "columns": [
+          "maia_top1_probability",
+          "maia_top3_mass",
+          "maia_top5_mass",
+          "maia_top1_top2_gap",
+          "maia_entropy",
+          "maia_normalized_entropy",
+          "maia_capture_mass",
+          "maia_check_mass",
+          "maia_quiet_mass",
+          "maia_promotion_mass",
+          "maia_castling_mass",
+          "maia_risk_mean",
+          "maia_risk_std",
+          "maia_unsafe_mass",
+          "maia_positive_exchange_mass",
+          "maia_mate_in_one_mass",
+          "maia_top1_risk",
+          "maia_minimum_risk_mass",
+          "mover_rating",
+          "opponent_rating",
+          "rating_difference",
+          "time_control_base_seconds",
+          "time_control_increment_seconds",
+          "own_pre_move_clock_seconds",
+          "own_pre_move_clock_fraction",
+          "own_low_time_30s",
+          "own_low_time_10s"
+        ],
+        "history": 8,
+        "padding": "upstream repeats earliest available position",
+        "source_columns": [
+          "GameNum",
+          "MoveNumber",
+          "Player",
+          "FEN",
+          "Clock",
+          "TimeControl"
+        ],
+        "quiet": "neither capture nor check",
+        "risk": "max(0, opponent positive SEE, mover hanging value); mate in one = 100",
+        "source_files": {
+          "adapter.py": "3372be214e82b9e009b763d274c751599eb43cc610eabb39df6c9108478fa2ce",
+          "features.py": "5130cb2a55936cc379ee559ed9f732181409811ed0e17812668c23f117f48a1f",
+          "extension.py": "4830754a0b506b17f0b3370a7925f8d7f673d1bcd63337b3611653d41feb1524"
+        }
+      },
+      "seal_sha256": "f5e3889c4c4a981d425eca90a29bc67e663445bd3249b41d951167c909148d26",
+      "columns": [
+        "maia_top1_probability",
+        "maia_top3_mass",
+        "maia_top5_mass",
+        "maia_top1_top2_gap",
+        "maia_entropy",
+        "maia_normalized_entropy",
+        "maia_capture_mass",
+        "maia_check_mass",
+        "maia_quiet_mass",
+        "maia_promotion_mass",
+        "maia_castling_mass",
+        "maia_risk_mean",
+        "maia_risk_std",
+        "maia_unsafe_mass",
+        "maia_positive_exchange_mass",
+        "maia_mate_in_one_mass",
+        "maia_top1_risk",
+        "maia_minimum_risk_mass",
+        "mover_rating",
+        "opponent_rating",
+        "rating_difference",
+        "time_control_base_seconds",
+        "time_control_increment_seconds",
+        "own_pre_move_clock_seconds",
+        "own_pre_move_clock_fraction",
+        "own_low_time_30s",
+        "own_low_time_10s"
+      ],
+      "dependency": {
+        "upstream": {
+          "code_repository": "https://github.com/CSSLab/maia3",
+          "code_revision": "1e13597c42d4858b7cfd7cfdae01e297263364b2",
+          "code_files": {
+            "__init__.py": "ea764cbfa2c4532e6dffedfebdb561cfaafd165b106cf91e6e61ada2b605afa2",
+            "__main__.py": "6114a9d0148b0a46c12b5dc17c29111263afb5c7ab7ab6497e43e76577f8cef1",
+            "cache.py": "0103021ae6133e4d6c6b81c54ad4a740cfc6ced092942a77a1fa02b9324f795f",
+            "dataset.py": "86259e2d11c2f68f3f6faac446906f311ef78a8dd18396bc286736be768806b3",
+            "model_registry.py": "50b555088586afeef167e996c6b686b6285a8aee7c86154ef8effa3d30950f58",
+            "models.py": "9172bfd41e770baef734f472c6506e7615aa3f4b3f4227f41e9cf35e6ef0be0c",
+            "presets.py": "0bea5aa2a115c69a6290637de33f051dbc8c531b14177679bdd366000bc4ed06",
+            "uci.py": "38dc83f6c74ce1e0bce7ad9f0769e474e41c674051cf3a4ca586334106e4c4a2",
+            "utils.py": "17fa2c9ccd5a46e52446422aebbedcb5d67353353166ecaa7c40d4cb68417388"
+          },
+          "model_repository": "UofTCSSLab/Maia3-5M",
+          "model_revision": "b6559de2398d7140b985f28fd2c19fb5e47ddabe",
+          "model_filename": "maia3-5m.pt",
+          "model_sha256": "ba14208b2992d85502f5fb501934abf6aaaeb355e9f3fdf90e326911f562524f",
+          "training_period": [
+            "2023-01",
+            "2025-07"
+          ],
+          "upstream_modifications": []
+        },
+        "weights_path": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\maia_weights\\maia3-5m.pt",
+        "torch_version": "2.8.0+cpu",
+        "maia_version": "0.1.0",
+        "device": "cpu",
+        "threads": 12,
+        "parameter_count": 5230084,
+        "architecture": {
+          "history": 8,
+          "use_padding": true,
+          "include_time_info": false,
+          "dim_emb": 128,
+          "num_blocks": 8,
+          "mlp_ratio": 2.0,
+          "dropout": 0.0,
+          "use_gab": true,
+          "use_relative_bias": false,
+          "use_absolute_pe": false,
+          "use_rms_norm": true,
+          "omit_qkv_biases": true,
+          "activation": "gelu",
+          "dim_vit": 256,
+          "head_hid_dim": 256,
+          "num_heads": 8,
+          "gab_gen_size": 64,
+          "gab_per_square_dim": 0,
+          "gab_intermediate_dim": 64
+        }
+      }
+    }
+  },
+  "feature_count": 345,
+  "class_order": [
+    "accurate",
+    "inaccuracy",
+    "mistake",
+    "blunder",
+    "severe_blunder"
+  ],
+  "target": {
+    "regression_cpl_cap_pawns": 10.0,
+    "bands": [
+      {
+        "name": "accurate",
+        "minimum": null,
+        "maximum": 0.3,
+        "decision_threshold": 0.4
+      },
+      {
+        "name": "inaccuracy",
+        "minimum": 0.3,
+        "maximum": 1.0,
+        "decision_threshold": 0.3
+      },
+      {
+        "name": "mistake",
+        "minimum": 1.0,
+        "maximum": 2.0,
+        "decision_threshold": 0.15
+      },
+      {
+        "name": "blunder",
+        "minimum": 2.0,
+        "maximum": 5.0,
+        "decision_threshold": 0.1
+      },
+      {
+        "name": "severe_blunder",
+        "minimum": 5.0,
+        "maximum": null,
+        "decision_threshold": 0.05
+      }
+    ]
+  },
+  "split": {
+    "train_games": 15955,
+    "calibration_games": 2000,
+    "test_games": 2000,
+    "random_seed": 45
+  },
+  "evaluation_partition": "inner_validation",
+  "strategy_screening": null,
+  "runtime": {
+    "worker_threads": 12,
+    "device": "cpu"
+  },
+  "preset": {
+    "regression": {
+      "n_estimators": 824,
+      "learning_rate": 0.0237449287037,
+      "num_leaves": 109,
+      "random_state": 42,
+      "n_jobs": 12,
+      "verbosity": -1,
+      "boosting_type": "gbdt",
+      "class_weight": null,
+      "colsample_bytree": 0.97171874135,
+      "importance_type": "split",
+      "max_depth": -1,
+      "min_child_samples": 48,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "reg_alpha": 9.40212078431,
+      "reg_lambda": 9.21937919394,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0
+    },
+    "classification": {
+      "n_estimators": 137,
+      "learning_rate": 0.0514188808028,
+      "num_leaves": 106,
+      "random_state": 42,
+      "n_jobs": 12,
+      "verbosity": -1,
+      "boosting_type": "gbdt",
+      "class_weight": null,
+      "colsample_bytree": 0.985251442414,
+      "importance_type": "split",
+      "max_depth": -1,
+      "min_child_samples": 199,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "reg_alpha": 1.37315935486,
+      "reg_lambda": 6.66892752719,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0
+    }
+  },
+  "regression_parameters": {
+    "boosting_type": "gbdt",
+    "class_weight": null,
+    "colsample_bytree": 0.97171874135,
+    "importance_type": "split",
+    "learning_rate": 0.0237449287037,
+    "max_depth": -1,
+    "min_child_samples": 48,
+    "min_child_weight": 0.001,
+    "min_split_gain": 0.0,
+    "n_estimators": 824,
+    "n_jobs": 12,
+    "num_leaves": 109,
+    "objective": "regression",
+    "random_state": 42,
+    "reg_alpha": 9.40212078431,
+    "reg_lambda": 9.21937919394,
+    "subsample": 1.0,
+    "subsample_for_bin": 200000,
+    "subsample_freq": 0,
+    "verbosity": -1,
+    "fitted_booster_parameters": {
+      "boosting_type": "gbdt",
+      "colsample_bytree": 0.97171874135,
+      "learning_rate": 0.0237449287037,
+      "max_depth": -1,
+      "min_child_samples": 48,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "num_leaves": 109,
+      "random_state": 42,
+      "reg_alpha": 9.40212078431,
+      "reg_lambda": 9.21937919394,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0,
+      "verbosity": -1,
+      "objective": "regression",
+      "metric": [
+        "regression"
+      ],
+      "num_threads": 12,
+      "num_iterations": 824
+    }
+  },
+  "classification_parameters": {
+    "boosting_type": "gbdt",
+    "class_weight": null,
+    "colsample_bytree": 0.985251442414,
+    "importance_type": "split",
+    "learning_rate": 0.0514188808028,
+    "max_depth": -1,
+    "min_child_samples": 199,
+    "min_child_weight": 0.001,
+    "min_split_gain": 0.0,
+    "n_estimators": 137,
+    "n_jobs": 12,
+    "num_leaves": 106,
+    "objective": "multiclass",
+    "random_state": 42,
+    "reg_alpha": 1.37315935486,
+    "reg_lambda": 6.66892752719,
+    "subsample": 1.0,
+    "subsample_for_bin": 200000,
+    "subsample_freq": 0,
+    "verbosity": -1,
+    "fitted_booster_parameters": {
+      "boosting_type": "gbdt",
+      "colsample_bytree": 0.985251442414,
+      "learning_rate": 0.0514188808028,
+      "max_depth": -1,
+      "min_child_samples": 199,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "num_leaves": 106,
+      "random_state": 42,
+      "reg_alpha": 1.37315935486,
+      "reg_lambda": 6.66892752719,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0,
+      "verbosity": -1,
+      "objective": "multiclass",
+      "num_class": 5,
+      "metric": [
+        "multiclass"
+      ],
+      "num_threads": 12,
+      "num_iterations": 137
+    }
+  },
+  "tuning_enabled": false,
+  "tuning": null,
+  "sklearn_version": "1.9.0",
+  "python": "3.12.14",
+  "split_counts": {
+    "train": {
+      "games": 15955,
+      "rows": 958526,
+      "class_counts": {
+        "0": 646518,
+        "1": 174034,
+        "2": 69334,
+        "3": 44685,
+        "4": 23955
+      }
+    },
+    "calibration": {
+      "games": 2000,
+      "rows": 121428,
+      "class_counts": {
+        "0": 82264,
+        "1": 21932,
+        "2": 8572,
+        "3": 5730,
+        "4": 2930
+      }
+    },
+    "test": {
+      "games": 2000,
+      "rows": 119268,
+      "class_counts": {
+        "0": 80372,
+        "1": 21156,
+        "2": 8940,
+        "3": 5735,
+        "4": 3065
+      }
+    }
+  },
+  "library_versions": {
+    "scikit-learn": "1.9.0",
+    "numpy": "2.5.2",
+    "pandas": "3.0.5",
+    "joblib": "1.5.3",
+    "threadpoolctl": "3.6.0",
+    "lightgbm": "4.7.0"
+  },
+  "timings": {
+    "regression_fit_seconds": 37.734000000025844,
+    "classification_fit_seconds": 40.671999999991385,
+    "calibration_fit_seconds": 1.2030000000086147,
+    "evaluation_seconds": 3.48499999998603,
+    "serialization_seconds": 0.14100000000325963,
+    "verification_seconds": 1.875
+  },
+  "feature_row_prediction_latency": {
+    "measurement": "warmed feature-row prediction latency; excludes loading and FEN extraction",
+    "regression_median_ms": 1.0897500033024698,
+    "regression_p95_ms": 1.22257501934655,
+    "classification_median_ms": 1.6690000047674403,
+    "classification_p95_ms": 1.9270250020781532
+  },
+  "model_size_bytes": {
+    "regression_model.joblib": 8040432,
+    "classification_raw_model.joblib": 8164940,
+    "classification_calibrated_model.joblib": 10162700
+  },
+  "warnings": [],
+  "fresh_process_reload": {
+    "status": "passed",
+    "rows": 10,
+    "peak_process_working_set_bytes": 220065792
+  },
+  "peak_process_working_set_bytes": 18380337152,
+  "peak_memory_unavailable_reason": null,
+  "elapsed_seconds": 87.75,
+  "elapsed_scope": "preparation through reload verification; excludes final metadata seal and rename"
+}
