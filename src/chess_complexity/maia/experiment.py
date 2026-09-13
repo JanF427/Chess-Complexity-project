@@ -170,12 +170,12 @@ def _workflow_worker(mode, options, deadline, queue):
     own_child_processes()
     progress = lambda event: queue.put({"progress": event})
     try:
-        if mode in {"extract", "pilot"}:
+        if mode in {"extract", "pilot", "full"}:
             extract(options["checkpoint"], options["config"], options["baseline"],
                     options["outer_split"], options["extension"], options["weights"],
                     pilot=options.get("pilot", True), batch_size=options.get("batch_size", 128),
                     deadline=deadline, progress=progress)
-        if mode in {"benchmark", "pilot"}:
+        if mode in {"benchmark", "pilot", "full"}:
             benchmark(options["checkpoint"], options["config"], options["extension"],
                       options["output"], progress=progress,
                       bootstrap_repeats=options.get("bootstrap_repeats", 500))
@@ -191,7 +191,7 @@ def supervised(mode, options, minutes, *, progress=lambda event: None):
         raise ValueError("A positive finite deadline is required.")
     deadline = time.monotonic() + minutes * 60
     outcome = _run_worker(_workflow_worker, (mode, options, deadline), deadline, progress)
-    evidence = options["extension"] if mode == "extract" else options["output"]
+    evidence = options["extension"] if mode in {"extract", "full"} else options["output"]
     evidence.mkdir(parents=True, exist_ok=True)
     write_json(evidence / "supervision.json", outcome)
     return outcome["status"] == "complete"

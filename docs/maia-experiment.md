@@ -82,6 +82,9 @@ use `run_jobs start --mode maia-benchmark --config configs/maia_pilot.toml
 Direct Maia CLI commands also acquire the supervised workspace lock against
 concurrent runs.
 
+The full run uses the same controller with `--mode maia-full`; it selects all
+19,955 existing inner-partition games and writes a new immutable extension.
+
 Extraction defaults to pilot games. `--full` selects all reference inner games;
 **a multi-hour augmentation requires separate approval after reviewing the pilot**.
 Both commands require an explicit deadline. Resuming an extraction reuses the

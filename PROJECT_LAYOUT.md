@@ -29,7 +29,8 @@ commands are:
 `extract-maia-features` augments a saved checkpoint into a separate resumable
 sidecar; `benchmark-maia` compares its 345 features with the original 318 using
 saved LightGBM parameters and inner partitions. `run_jobs --mode maia-pilot`
-supervises the combined 200/20/20-game pilot with a maximum 30-minute deadline.
+supervises the combined 200/20/20-game pilot with a maximum 30-minute deadline;
+`--mode maia-full` creates a distinct full sidecar and runs the same comparison.
 See `docs/maia-experiment.md`. These commands do not run a tuning search.
 
 `train --automl flaml` performs the T-05 bounded LightGBM tuning workflow. It
