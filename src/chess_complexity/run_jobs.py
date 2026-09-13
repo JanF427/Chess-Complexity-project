@@ -213,6 +213,8 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         try:
             pilot(Path(launch["maia_extension"]), output, Path(launch["stockfish_engine"]), bands,
                   nodes=launch["stockfish_nodes"], workers=launch["extraction_workers"],
+                  stability_nodes=launch["stockfish_stability_nodes"],
+                  policy_mass=launch["stockfish_policy_mass"],
                   hash_mb=launch["stockfish_hash_mb"], positions=launch["pilot_positions"],
                   deadline=time.monotonic() + launch["benchmark_minutes"] * 60, progress=state.update)
         except TimeoutError:
@@ -314,7 +316,8 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
           inner_split_file: Path | None = None, tuning_folds_file: Path | None = None,
           baseline_run: Path | None = None, maia_weights: Path | None = None,
           feature_extension: Path | None = None, maia_extension: Path | None = None,
-          stockfish_engine: Path | None = None, stockfish_nodes: int = 100_000,
+          stockfish_engine: Path | None = None, stockfish_nodes: int = 500_000,
+          stockfish_stability_nodes: int = 1_000_000, stockfish_policy_mass: float = 0.95,
           stockfish_hash_mb: int = 256, pilot_positions: int = 50,
           project_root: Path | None = None) -> Path:
     _validate_strategy_inputs(mode, checkpoint, outer_split_file, inner_split_file, tuning_folds_file)
@@ -335,6 +338,12 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
     if mode == "maia-stockfish-pilot" and (minutes > 30 or maia_extension is None or stockfish_engine is None
                                             or not maia_extension.is_dir() or not stockfish_engine.is_file()):
         raise ValueError("Stockfish pilot requires a completed Maia extension, an engine, and at most 30 minutes.")
+    if mode == "maia-stockfish-pilot" and (
+        stockfish_nodes <= 0 or stockfish_stability_nodes <= stockfish_nodes
+        or stockfish_hash_mb <= 0 or pilot_positions <= 0
+        or not math.isfinite(stockfish_policy_mass) or not 0 < stockfish_policy_mass <= 1
+    ):
+        raise ValueError("Stockfish pilot requires positive budgets, a larger stability budget, and policy mass in (0, 1].")
     jobs = config.paths.logs_dir / "run_jobs"
     jobs.mkdir(parents=True, exist_ok=True)
     lock_file = root / "results" / "new results" / "logs" / "supervised_run.lock"
@@ -357,6 +366,8 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
         "maia_extension": str(maia_extension.resolve()) if maia_extension else None,
         "stockfish_engine": str(stockfish_engine.resolve()) if stockfish_engine else None,
         "stockfish_nodes": stockfish_nodes, "stockfish_hash_mb": stockfish_hash_mb,
+        "stockfish_stability_nodes": stockfish_stability_nodes,
+        "stockfish_policy_mass": stockfish_policy_mass,
         "pilot_positions": pilot_positions,
         "lock_file": str(lock_file), "command": command,
     })
@@ -404,7 +415,9 @@ def main() -> int:
     launch_parser.add_argument("--feature-extension", type=Path)
     launch_parser.add_argument("--maia-extension", type=Path)
     launch_parser.add_argument("--stockfish-engine", type=Path)
-    launch_parser.add_argument("--stockfish-nodes", type=int, default=100_000)
+    launch_parser.add_argument("--stockfish-nodes", type=int, default=500_000)
+    launch_parser.add_argument("--stockfish-stability-nodes", type=int, default=1_000_000)
+    launch_parser.add_argument("--stockfish-policy-mass", type=float, default=0.95)
     launch_parser.add_argument("--stockfish-hash-mb", type=int, default=256)
     launch_parser.add_argument("--pilot-positions", type=int, default=50)
     worker_parser = commands.add_parser("run")
@@ -418,6 +431,8 @@ def main() -> int:
           baseline_run=args.baseline_run, maia_weights=args.maia_weights,
           feature_extension=args.feature_extension, maia_extension=args.maia_extension,
           stockfish_engine=args.stockfish_engine, stockfish_nodes=args.stockfish_nodes,
+          stockfish_stability_nodes=args.stockfish_stability_nodes,
+          stockfish_policy_mass=args.stockfish_policy_mass,
           stockfish_hash_mb=args.stockfish_hash_mb, pilot_positions=args.pilot_positions)
     return 0
 

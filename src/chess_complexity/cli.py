@@ -159,7 +159,9 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             sub.add_argument("--maia-extension", type=Path, required=True)
             sub.add_argument("--engine", type=Path, required=True)
-            sub.add_argument("--nodes", type=int, default=100_000)
+            sub.add_argument("--nodes", type=int, default=500_000)
+            sub.add_argument("--policy-mass", type=float, default=0.95,
+                             help="Cumulative Maia probability to evaluate (1 evaluates all legal moves).")
             sub.add_argument("--workers", type=int, default=12)
             sub.add_argument("--hash-mb", type=int, default=256)
             sub.add_argument("--pilot-positions", type=int, default=50)
@@ -220,6 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             with run_lock(config.paths.logs_dir / "supervised_run.lock"):
                 output = extract(args.maia_extension, args.feature_extension, args.engine, bands,
                                  nodes=args.nodes, workers=args.workers, hash_mb=args.hash_mb,
+                                 policy_mass=args.policy_mass,
                                  pilot_positions=args.pilot_positions, seed=args.seed,
                                  deadline=time.monotonic() + args.time_budget_minutes * 60,
                                  progress=lambda event: print(json.dumps(event), flush=True))
