@@ -1,0 +1,346 @@
+{
+  "run_version": 1,
+  "created_at": "2026-09-14T08:57:15+00:00",
+  "model_family": "lightgbm",
+  "classification_strategy": "multiclass",
+  "probability_semantics": "five mutually exclusive multiclass probabilities; use raw_prior_adjusted for balanced training",
+  "checkpoint": {
+    "path": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\model_runs\\20260913_153724Z__feature_checkpoint",
+    "sha256": "7d30379131c8ffba2eeb411ebff70263fa7cdfc740dea822595b727d178e2824",
+    "extraction_fingerprint": "97398ae10e4413301a4f8e9c41e976083d3f2f8b3d0aa291f12c516940ec0313"
+  },
+  "identities": {
+    "checkpoint": {
+      "path": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\model_runs\\20260913_153724Z__feature_checkpoint",
+      "sha256": "7d30379131c8ffba2eeb411ebff70263fa7cdfc740dea822595b727d178e2824",
+      "extraction_fingerprint": "97398ae10e4413301a4f8e9c41e976083d3f2f8b3d0aa291f12c516940ec0313"
+    },
+    "feature_order": "060b1393efafb838d946e3864af1e0b5850a365650c853f76c815d91166e130f",
+    "target": "a6ed7570f42dbee4fb66a164c2ccf4a4fac818f203a5bece81647cbac6bb759c",
+    "training_row_selector": "a29c4abc128cae94ed7032c6759c313f20d6afdb77d9a800e4eabfa2778e50f1",
+    "split": "c355761a4346372328f7223afe69b946603e00f293bc5afd640a9a9e6eb9cd7d",
+    "feature_extension": {
+      "path": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\logs\\run_jobs\\20260913_155309Z_c492f45d\\maia_extension",
+      "seal_sha256": "8c5d8c9796e664a3b03fe95b736d1f41e6552f941a64d44ac0fcf4c8b6346570",
+      "identity_sha256": "da9ff4663f5d1573b114c8828ef62513256359156e5f51a6b4fdbb00303efa98",
+      "columns": [
+        "maia_top1_probability",
+        "maia_top3_mass",
+        "maia_top5_mass",
+        "maia_top1_top2_gap",
+        "maia_entropy",
+        "maia_normalized_entropy",
+        "maia_capture_mass",
+        "maia_check_mass",
+        "maia_quiet_mass",
+        "maia_promotion_mass",
+        "maia_castling_mass",
+        "maia_risk_mean",
+        "maia_risk_std",
+        "maia_unsafe_mass",
+        "maia_positive_exchange_mass",
+        "maia_mate_in_one_mass",
+        "maia_top1_risk",
+        "maia_minimum_risk_mass",
+        "mover_rating",
+        "opponent_rating",
+        "rating_difference",
+        "time_control_base_seconds",
+        "time_control_increment_seconds",
+        "own_pre_move_clock_seconds",
+        "own_pre_move_clock_fraction",
+        "own_low_time_30s",
+        "own_low_time_10s"
+      ]
+    }
+  },
+  "feature_count": 345,
+  "class_order": [
+    "accurate",
+    "inaccuracy",
+    "mistake",
+    "blunder",
+    "severe_blunder"
+  ],
+  "target": {
+    "regression_cpl_cap_pawns": 10.0,
+    "bands": [
+      {
+        "name": "accurate",
+        "minimum": null,
+        "maximum": 0.3,
+        "decision_threshold": 0.4
+      },
+      {
+        "name": "inaccuracy",
+        "minimum": 0.3,
+        "maximum": 1.0,
+        "decision_threshold": 0.3
+      },
+      {
+        "name": "mistake",
+        "minimum": 1.0,
+        "maximum": 2.0,
+        "decision_threshold": 0.15
+      },
+      {
+        "name": "blunder",
+        "minimum": 2.0,
+        "maximum": 5.0,
+        "decision_threshold": 0.1
+      },
+      {
+        "name": "severe_blunder",
+        "minimum": 5.0,
+        "maximum": null,
+        "decision_threshold": 0.05
+      }
+    ]
+  },
+  "split": {
+    "train_games": 385552,
+    "calibration_games": 1998,
+    "test_games": 1995,
+    "random_seed": 43
+  },
+  "evaluation_partition": "outer_test",
+  "strategy_screening": null,
+  "runtime": {
+    "worker_threads": 12,
+    "device": "cpu"
+  },
+  "preset": {
+    "regression": {
+      "n_estimators": 824,
+      "learning_rate": 0.0237449287037,
+      "num_leaves": 109,
+      "random_state": 42,
+      "n_jobs": 12,
+      "verbosity": -1,
+      "boosting_type": "gbdt",
+      "class_weight": null,
+      "colsample_bytree": 0.97171874135,
+      "importance_type": "split",
+      "max_depth": -1,
+      "min_child_samples": 48,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "reg_alpha": 9.40212078431,
+      "reg_lambda": 9.21937919394,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0
+    },
+    "classification": {
+      "n_estimators": 137,
+      "learning_rate": 0.0514188808028,
+      "num_leaves": 106,
+      "random_state": 42,
+      "n_jobs": 12,
+      "verbosity": -1,
+      "boosting_type": "gbdt",
+      "class_weight": null,
+      "colsample_bytree": 0.985251442414,
+      "importance_type": "split",
+      "max_depth": -1,
+      "min_child_samples": 199,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "reg_alpha": 1.37315935486,
+      "reg_lambda": 6.66892752719,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0
+    }
+  },
+  "regression_parameters": {
+    "boosting_type": "gbdt",
+    "class_weight": null,
+    "colsample_bytree": 0.97171874135,
+    "importance_type": "split",
+    "learning_rate": 0.0237449287037,
+    "max_depth": -1,
+    "min_child_samples": 48,
+    "min_child_weight": 0.001,
+    "min_split_gain": 0.0,
+    "n_estimators": 824,
+    "n_jobs": 12,
+    "num_leaves": 109,
+    "objective": "regression",
+    "random_state": 42,
+    "reg_alpha": 9.40212078431,
+    "reg_lambda": 9.21937919394,
+    "subsample": 1.0,
+    "subsample_for_bin": 200000,
+    "subsample_freq": 0,
+    "verbosity": -1,
+    "fitted_booster_parameters": {
+      "boosting_type": "gbdt",
+      "colsample_bytree": 0.97171874135,
+      "learning_rate": 0.0237449287037,
+      "max_depth": -1,
+      "min_child_samples": 48,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "num_leaves": 109,
+      "random_state": 42,
+      "reg_alpha": 9.40212078431,
+      "reg_lambda": 9.21937919394,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0,
+      "verbosity": -1,
+      "objective": "regression",
+      "metric": [
+        "regression"
+      ],
+      "num_threads": 12,
+      "num_iterations": 824
+    }
+  },
+  "classification_parameters": {
+    "boosting_type": "gbdt",
+    "class_weight": null,
+    "colsample_bytree": 0.985251442414,
+    "importance_type": "split",
+    "learning_rate": 0.0514188808028,
+    "max_depth": -1,
+    "min_child_samples": 199,
+    "min_child_weight": 0.001,
+    "min_split_gain": 0.0,
+    "n_estimators": 137,
+    "n_jobs": 12,
+    "num_leaves": 106,
+    "objective": "multiclass",
+    "random_state": 42,
+    "reg_alpha": 1.37315935486,
+    "reg_lambda": 6.66892752719,
+    "subsample": 1.0,
+    "subsample_for_bin": 200000,
+    "subsample_freq": 0,
+    "verbosity": -1,
+    "fitted_booster_parameters": {
+      "boosting_type": "gbdt",
+      "colsample_bytree": 0.985251442414,
+      "learning_rate": 0.0514188808028,
+      "max_depth": -1,
+      "min_child_samples": 199,
+      "min_child_weight": 0.001,
+      "min_split_gain": 0.0,
+      "num_leaves": 106,
+      "random_state": 42,
+      "reg_alpha": 1.37315935486,
+      "reg_lambda": 6.66892752719,
+      "subsample": 1.0,
+      "subsample_for_bin": 200000,
+      "subsample_freq": 0,
+      "verbosity": -1,
+      "objective": "multiclass",
+      "num_class": 5,
+      "metric": [
+        "multiclass"
+      ],
+      "num_threads": 12,
+      "num_iterations": 137
+    }
+  },
+  "tuning_enabled": false,
+  "tuning": {
+    "mode": "reused_fixed_parameters",
+    "reference_run": "C:\\Users\\Jan\\Desktop\\Chess_AI_project\\results\\new results\\model_runs\\20260913_050242Z__lightgbm",
+    "reference_manifest_sha256": "a275242943485678229400fa769624965bc877b74db8ca2a5d2aa41da7054ef9"
+  },
+  "prior_correction": {
+    "recommended_probability_type": "raw_prior_adjusted",
+    "formula": "p(k|x) * calibration_prior(k) / training_prior(k), then normalize",
+    "training_prior": {
+      "accurate": 0.2,
+      "inaccuracy": 0.2,
+      "mistake": 0.2,
+      "blunder": 0.2,
+      "severe_blunder": 0.2
+    },
+    "calibration_prior": {
+      "accurate": 0.6706573696443451,
+      "inaccuracy": 0.19577467877033725,
+      "mistake": 0.07515458492303645,
+      "blunder": 0.042724641494540194,
+      "severe_blunder": 0.015688725167741085
+    }
+  },
+  "sklearn_version": "1.9.0",
+  "python": "3.12.14",
+  "split_counts": {
+    "train": {
+      "games": 385552,
+      "rows": 1000000,
+      "class_counts": {
+        "0": 200000,
+        "1": 200000,
+        "2": 200000,
+        "3": 200000,
+        "4": 200000
+      }
+    },
+    "calibration": {
+      "games": 1998,
+      "rows": 91212,
+      "class_counts": {
+        "0": 61172,
+        "1": 17857,
+        "2": 6855,
+        "3": 3897,
+        "4": 1431
+      }
+    },
+    "test": {
+      "games": 1995,
+      "rows": 90238,
+      "class_counts": {
+        "0": 60432,
+        "1": 17752,
+        "2": 6687,
+        "3": 3934,
+        "4": 1433
+      }
+    }
+  },
+  "library_versions": {
+    "scikit-learn": "1.9.0",
+    "numpy": "2.5.2",
+    "pandas": "3.0.5",
+    "joblib": "1.5.3",
+    "threadpoolctl": "3.6.0",
+    "lightgbm": "4.7.0"
+  },
+  "timings": {
+    "regression_fit_seconds": 55.375,
+    "classification_fit_seconds": 52.59399999998277,
+    "calibration_fit_seconds": 0.8900000000139698,
+    "evaluation_seconds": 3.077999999979511,
+    "serialization_seconds": 0.1559999999590218,
+    "verification_seconds": 1.875
+  },
+  "feature_row_prediction_latency": {
+    "measurement": "warmed feature-row prediction latency; excludes loading and FEN extraction",
+    "regression_median_ms": 1.0922499932348728,
+    "regression_p95_ms": 1.1475450039142743,
+    "classification_median_ms": 1.6292500076815486,
+    "classification_p95_ms": 1.7731349886162207
+  },
+  "model_size_bytes": {
+    "regression_model.joblib": 8638692,
+    "classification_raw_model.joblib": 8234380,
+    "classification_calibrated_model.joblib": 9748652
+  },
+  "warnings": [],
+  "fresh_process_reload": {
+    "status": "passed",
+    "rows": 10,
+    "peak_process_working_set_bytes": 222887936
+  },
+  "peak_process_working_set_bytes": 14527533056,
+  "peak_memory_unavailable_reason": null,
+  "elapsed_seconds": 189.51600000000326,
+  "elapsed_scope": "preparation through reload verification; excludes final metadata seal and rename"
+}
