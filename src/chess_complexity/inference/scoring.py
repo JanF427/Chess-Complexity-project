@@ -147,16 +147,27 @@ def _feature_columns(checkpoint: Path, metadata: dict[str, Any]) -> list[str]:
     return columns
 
 
-def _score_loaded(models: tuple[Any, Any, Any, list[str], list[str]], features: pd.DataFrame, threads: int) -> tuple[np.ndarray, np.ndarray]:
-    regression, _, calibrated, columns, classes = models
+def _score_loaded(models: tuple[Any, Any, Any, list[str], list[str]], features: pd.DataFrame, threads: int,
+                  correction: dict[str, Any] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    regression, raw, calibrated, columns, classes = models
     if features.columns.tolist() != columns:
         raise TrainingContractError("Prediction features must match saved training order exactly.")
     values = _numeric_features(features)
     with threadpool_limits(limits=threads):
         predicted = np.asarray(regression.predict(values))
-        probabilities = np.asarray(calibrated.predict_proba(values))
+        corrected = (correction or {}).get("recommended_probability_type") == "raw_prior_adjusted"
+        probabilities = np.asarray((raw if corrected else calibrated).predict_proba(values))
+        if corrected:
+            probabilities = _prior_adjusted(probabilities, correction, classes)
     _check_predictions(predicted, probabilities, len(values), len(classes))
     return predicted, probabilities
+
+
+def _score_with_metadata(models, features, training):
+    correction = training.get("prior_correction") or {}
+    if correction.get("recommended_probability_type") == "raw_prior_adjusted":
+        return _score_loaded(models, features, training["runtime"]["worker_threads"], correction)
+    return _score_loaded(models, features, training["runtime"]["worker_threads"])
 
 
 def _prior_adjusted(probabilities: np.ndarray, correction: dict[str, Any], classes: list[str]) -> np.ndarray:
@@ -228,12 +239,10 @@ def predict_fen(model_run: Path, fen: str, *, checkpoint_override: Path | None =
             time_control=time_control, weights=maia_weights)
         row = pd.concat([row, extra], axis=1)
         columns = models[3]
-    predicted, probabilities = _score_loaded(models, row, training["runtime"]["worker_threads"])
+    predicted, probabilities = _score_with_metadata(models, row, training)
     probability_type = "calibrated"
     correction = training.get("prior_correction")
     if isinstance(correction, dict) and correction.get("recommended_probability_type") == "raw_prior_adjusted":
-        raw = np.asarray(models[1].predict_proba(_numeric_features(row)))
-        probabilities = _prior_adjusted(raw, correction, models[4])
         probability_type = "raw_prior_adjusted"
     bands = training["target"]["bands"]
     result_bands = []
@@ -348,8 +357,8 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
     probabilities = np.empty((len(selected), len(models[4])))
     for start in range(0, len(selected), BATCH_ROWS):
         end = min(start + BATCH_ROWS, len(selected))
-        predicted[start:end], probabilities[start:end] = _score_loaded(
-            models, selected.iloc[start:end][columns], training["runtime"]["worker_threads"],
+        predicted[start:end], probabilities[start:end] = _score_with_metadata(
+            models, selected.iloc[start:end][columns], training,
         )
     classes = models[4]
     for index, name in enumerate(classes):
@@ -383,6 +392,7 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
         summary = {
             **_provenance(model_run, resolved, metadata, training, columns),
             "status": "complete", "split": split,
+            "probability_type": (training.get("prior_correction") or {}).get("recommended_probability_type", "calibrated"),
             "split_sha256": sha256_file(model_run / "split_game_ids.csv"),
             "selected_game_ids": selected_games, "eligible_positions": eligible_positions,
             "batch_rows": BATCH_ROWS,

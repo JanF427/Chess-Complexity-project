@@ -124,6 +124,53 @@ def test_balanced_prior_adjustment_uses_saved_natural_population():
     np.testing.assert_allclose(adjusted, [[.9, .1]])
 
 
+def test_prior_correction_parity_across_fen_search_and_prediction_api(artifacts):
+    run, _, metadata, frame, _ = artifacts
+    training = json.loads((run / "training_config.json").read_text())
+    classes = training["class_order"]
+    natural = [.60, .20, .10, .06, .04]
+    training["prior_correction"] = {
+        "recommended_probability_type": "raw_prior_adjusted",
+        "training_prior": dict.fromkeys(classes, .2),
+        "calibration_prior": dict(zip(classes, natural)),
+    }
+    write_json(run / "training_config.json", training)
+    seal(run)
+    expected = predict_run(run, frame[metadata["predictor_columns"]].iloc[:1])[1][0]
+    np.testing.assert_allclose(expected, natural)
+    result = scoring.predict_fen(run, frame.pre_fen.iloc[0])
+    assert result["probability_type"] == "raw_prior_adjusted"
+    np.testing.assert_allclose([band["probability"] for band in result["bands"]], expected)
+    directory, summary = search(artifacts)
+    assert summary["probability_type"] == "raw_prior_adjusted"
+    rows = pd.read_csv(directory / "top_high_risk_fens.csv")
+    np.testing.assert_allclose(rows[[f"p_{name}" for name in classes]].iloc[0], expected)
+
+
+def test_standalone_maia_provenance_recovery_and_tampering(tmp_path, monkeypatch):
+    from chess_complexity.maia import inference
+    from chess_complexity.maia.features import EXTENSION_COLUMNS
+
+    settings, upstream = {"version": 1}, {"revision": "test"}
+    monkeypatch.setattr(inference, "extraction_settings", lambda: settings)
+    monkeypatch.setattr(inference, "upstream_pin", lambda: upstream)
+    write_json(tmp_path / "identity.json", {"settings": settings})
+    write_json(tmp_path / "dependency.json", {"upstream": upstream})
+    write_json(tmp_path / "completion.json", {"status": "complete", "files": {
+        name: sha256_file(tmp_path / name) for name in ("identity.json", "dependency.json")
+    }})
+    record = {"path": str(tmp_path), "columns": EXTENSION_COLUMNS,
+              "seal_sha256": sha256_file(tmp_path / "completion.json"),
+              "identity_sha256": sha256_file(tmp_path / "identity.json")}
+    training = {"identities": {"feature_extension": record}}
+    restored = inference.extension_contract(training, ["base"], ["base"] + EXTENSION_COLUMNS)
+    assert restored["dependency"]["upstream"] == upstream
+    assert "dependency" not in record  # Do not mutate historical run metadata.
+    write_json(tmp_path / "dependency.json", {"upstream": {"revision": "tampered"}})
+    with pytest.raises(ValueError, match="provenance is corrupt"):
+        inference.extension_contract(training, ["base"], ["base"] + EXTENSION_COLUMNS)
+
+
 @pytest.mark.parametrize("family", MODEL_FAMILIES)
 def test_loaded_predictions_match_existing_api(artifacts, family):
     run, _, metadata, frame, config = artifacts

@@ -126,6 +126,20 @@ saved cached rows and checks its seal; it does not recompute Maia features.
 
 ## Runtime interpretation
 
+### Balanced-run inference correction (2026-09-14)
+
+Runs recommending `raw_prior_adjusted` use the saved calibration-to-training
+prior ratio consistently in `predict-fen`, `search-fens`, and `predict_run`.
+Sigmoid probabilities are not corrected a second time. Search reports identify
+the probability type used for ranking. This changes inference, not the sealed
+training metrics or models.
+
+Standalone training embeds the Maia extraction settings and dependency
+provenance in new run metadata. The first standalone runs omitted those fields;
+inference recovers them from the original local sidecar after checking its saved
+seal, identity checksum, and provenance-file hashes. Keep that sidecar available
+for those historical runs. Upstream Maia source and weights are unchanged.
+
 Only LightGBM is fitted/tuned. Adding 27 predictors is an 8.5% increase in columns;
 0–25% extra fit time is a provisional allowance, not a guarantee. A future fixed
 120-minute search can remain 120 minutes, potentially completing fewer trials.

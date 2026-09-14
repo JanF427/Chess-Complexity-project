@@ -1,5 +1,6 @@
 """Saved Maia dependency and inference context validation."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,23 @@ def extension_contract(training, base_columns, model_columns):
     record = training.get("identities", {}).get("feature_extension")
     if record is None:
         return None
+    if "settings" not in record or "dependency" not in record:
+        # Compatibility for the first standalone training runs: authenticate
+        # the small provenance files against the saved seal before using them.
+        directory = Path(record["path"])
+        if sha256_file(directory / "completion.json") != record["seal_sha256"]:
+            raise ValueError("Saved Maia extension seal differs.")
+        seal = json.loads((directory / "completion.json").read_text(encoding="utf-8"))
+        if seal.get("status") != "complete":
+            raise ValueError("Saved Maia extension is incomplete.")
+        for name in ("identity.json", "dependency.json"):
+            if sha256_file(directory / name) != seal["files"].get(name):
+                raise ValueError("Saved Maia extension provenance is corrupt.")
+        if sha256_file(directory / "identity.json") != record["identity_sha256"]:
+            raise ValueError("Saved Maia extension identity differs.")
+        identity = json.loads((directory / "identity.json").read_text(encoding="utf-8"))
+        record = {**record, "settings": identity["settings"],
+                  "dependency": json.loads((directory / "dependency.json").read_text(encoding="utf-8"))}
     if (record["columns"] != EXTENSION_COLUMNS or model_columns != base_columns + EXTENSION_COLUMNS
             or record["settings"] != extraction_settings()
             or record["dependency"]["upstream"] != upstream_pin()):

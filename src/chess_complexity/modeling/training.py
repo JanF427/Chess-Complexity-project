@@ -643,13 +643,22 @@ def _check_predictions(regression: np.ndarray, probabilities: np.ndarray, rows: 
 
 
 def predict_run(directory: Path, features: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    regression, _, calibrated, columns, classes = load_model_run(directory)
+    regression, raw, calibrated, columns, classes = load_model_run(directory)
     if features.columns.tolist() != columns:
         raise TrainingContractError("Prediction features must match saved training order exactly.")
     values = _numeric_features(features)
     metadata = json.loads((directory / "training_config.json").read_text(encoding="utf-8"))
     with threadpool_limits(limits=metadata.get("runtime", {}).get("worker_threads", 8)):
-        predicted, probabilities = regression.predict(values), calibrated.predict_proba(values)
+        correction = metadata.get("prior_correction") or {}
+        corrected = correction.get("recommended_probability_type") == "raw_prior_adjusted"
+        predicted = regression.predict(values)
+        probabilities = (raw if corrected else calibrated).predict_proba(values)
+        if corrected:
+            probabilities = _natural_prior_adjustment(
+                probabilities,
+                np.asarray([correction["calibration_prior"][name] for name in classes]),
+                np.asarray([correction["training_prior"][name] for name in classes]),
+            )
     _check_predictions(predicted, probabilities, len(values), len(classes))
     return predicted, probabilities
 
@@ -736,6 +745,8 @@ def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path |
             "path": str(feature_extension.resolve()),
             "seal_sha256": sha256_file(feature_extension / "completion.json"),
             "identity_sha256": sha256_file(feature_extension / "identity.json"),
+            "settings": json.loads((feature_extension / "identity.json").read_text(encoding="utf-8"))["settings"],
+            "dependency": json.loads((feature_extension / "dependency.json").read_text(encoding="utf-8")),
             "columns": EXTENSION_COLUMNS,
         }
     frame[predictors] = _numeric_features(frame[predictors])
@@ -1021,7 +1032,7 @@ def _train_prepared(
             "model_family": family, "classification_strategy": strategy,
             "probability_semantics": (
                 "five mutually exclusive multiclass probabilities; use raw_prior_adjusted for balanced training"
-                if strategy == "multiclass" and prior_correction is not None
+                if strategy == "multiclass" and (prior_correction or {}).get("recommended_probability_type") == "raw_prior_adjusted"
                 else "five mutually exclusive multiclass probabilities" if strategy == "multiclass"
                 else "five independent binary scores plus row-normalized five-column common-interface probabilities"
             ),
