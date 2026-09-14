@@ -1047,7 +1047,10 @@ def _train_prepared(
             "runtime": {"worker_threads": config.runtime.worker_threads, "device": config.runtime.device},
             "preset": preset, "regression_parameters": _resolved_parameters(regressor),
             "classification_parameters": _resolved_parameters(classifier),
-            "tuning_enabled": tuning_metadata is not None, "tuning": tuning_metadata,
+            "tuning_enabled": bool(tuning_metadata and tuning_metadata.get("mode") not in {
+                "reused_fixed_parameters",
+            }),
+            "tuning": tuning_metadata,
             "prior_correction": prior_correction,
             "sklearn_version": sklearn.__version__, "python": platform.python_version(), "split_counts": split_counts,
             "library_versions": {name: version(name) for name in libraries},

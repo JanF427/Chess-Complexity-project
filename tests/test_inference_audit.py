@@ -115,6 +115,15 @@ def test_metadata_only_feature_parity_and_relocation(artifacts, monkeypatch):
     assert result["feature_order_sha256"] == fingerprint({"columns": columns})
 
 
+def test_balanced_prior_adjustment_uses_saved_natural_population():
+    correction = {
+        "training_prior": {"a": .5, "b": .5},
+        "calibration_prior": {"a": .9, "b": .1},
+    }
+    adjusted = scoring._prior_adjusted(np.asarray([[.5, .5]]), correction, ["a", "b"])
+    np.testing.assert_allclose(adjusted, [[.9, .1]])
+
+
 @pytest.mark.parametrize("family", MODEL_FAMILIES)
 def test_loaded_predictions_match_existing_api(artifacts, family):
     run, _, metadata, frame, config = artifacts

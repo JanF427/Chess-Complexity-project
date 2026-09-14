@@ -159,6 +159,22 @@ def _score_loaded(models: tuple[Any, Any, Any, list[str], list[str]], features: 
     return predicted, probabilities
 
 
+def _prior_adjusted(probabilities: np.ndarray, correction: dict[str, Any], classes: list[str]) -> np.ndarray:
+    """Apply a saved balanced-to-natural prior adjustment to model probabilities."""
+    try:
+        train = np.asarray([correction["training_prior"][name] for name in classes], dtype=float)
+        natural = np.asarray([correction["calibration_prior"][name] for name in classes], dtype=float)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TrainingContractError("Saved prior-correction metadata is invalid.") from exc
+    if (train <= 0).any() or (natural <= 0).any():
+        raise TrainingContractError("Saved prior-correction metadata contains a zero prior.")
+    adjusted = probabilities * (natural / train)[None, :]
+    adjusted /= adjusted.sum(axis=1, keepdims=True)
+    if not np.isfinite(adjusted).all() or not np.allclose(adjusted.sum(axis=1), 1.0):
+        raise TrainingContractError("Prior-adjusted probabilities are invalid.")
+    return adjusted
+
+
 def _fen_feature_row(fen: str, metadata: dict[str, Any], columns: list[str], *, clock_seconds: float | None, time_control: str | None) -> pd.DataFrame:
     try:
         board = chess.Board(fen)
@@ -213,6 +229,12 @@ def predict_fen(model_run: Path, fen: str, *, checkpoint_override: Path | None =
         row = pd.concat([row, extra], axis=1)
         columns = models[3]
     predicted, probabilities = _score_loaded(models, row, training["runtime"]["worker_threads"])
+    probability_type = "calibrated"
+    correction = training.get("prior_correction")
+    if isinstance(correction, dict) and correction.get("recommended_probability_type") == "raw_prior_adjusted":
+        raw = np.asarray(models[1].predict_proba(_numeric_features(row)))
+        probabilities = _prior_adjusted(raw, correction, models[4])
+        probability_type = "raw_prior_adjusted"
     bands = training["target"]["bands"]
     result_bands = []
     for index, band in enumerate(bands):
@@ -224,6 +246,7 @@ def predict_fen(model_run: Path, fen: str, *, checkpoint_override: Path | None =
     return {
         **_provenance(model_run, checkpoint, metadata, training, columns),
         "fen": fen, "predicted_log_cpl": float(predicted[0]), "bands": result_bands,
+        "probability_type": probability_type,
         "maia_context": context,
         "clock_seconds": clock_seconds if extension or metadata["extraction"].get("use_clock") else None,
         "time_control": time_control if extension or metadata["extraction"].get("use_clock") else None,
