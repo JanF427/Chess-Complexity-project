@@ -77,6 +77,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train_parser = subparsers.add_parser("train", help="Train leakage-safe models from a checkpoint.")
     train_parser.add_argument("--checkpoint", type=Path, required=True, help="Exact compatible feature checkpoint directory.")
+    train_parser.add_argument("--feature-extension", type=Path,
+                              help="Completed Maia sidecar to join after exact key validation.")
     train_parser.add_argument("--model", choices=MODEL_FAMILIES, help="Override configured baseline family.")
     train_parser.add_argument(
         "--classification-strategy", choices=CLASSIFICATION_STRATEGIES,
@@ -274,6 +276,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             directory = train_checkpoint(
                 args.checkpoint, config, split_file=args.split_game_ids, model_family=args.model,
                 classification_strategy=args.classification_strategy,
+                feature_extension=args.feature_extension,
             )
             print(f"Completed model run: {directory}")
             return 0

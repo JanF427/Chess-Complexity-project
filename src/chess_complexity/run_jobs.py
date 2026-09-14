@@ -166,7 +166,7 @@ def probe_worker(value: int) -> tuple[int, int]:
 
 def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> bool:
     """Only the returned, completed checkpoint can be handed to the next stage."""
-    from chess_complexity.checkpoints import create_checkpoint, load_checkpoint
+    from chess_complexity.checkpoints import create_checkpoint, load_checkpoint, sha256_file
     from chess_complexity.modeling.training import (
         benchmark_baselines,
         benchmark_classification_strategies,
@@ -187,12 +187,44 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
         state.update({"phase": "probe_workers_complete", "worker_results": results})
         time.sleep(12)  # Verify survival across launcher exit and a controller heartbeat.
         return True
+    if launch["mode"] == "maia-train":
+        from chess_complexity.modeling.training import train_checkpoint
+
+        reference = Path(launch["reference_run"])
+        saved = json.loads((reference / "training_config.json").read_text(encoding="utf-8"))
+        if saved.get("model_family") != "lightgbm" or saved.get("classification_strategy") != "multiclass":
+            raise ValueError("Maia training requires a completed multiclass LightGBM reference run.")
+        controls = {"objective", "random_state", "n_jobs", "verbosity", "fitted_booster_parameters"}
+        parameters = {
+            name: {key: value for key, value in saved[f"{name}_parameters"].items() if key not in controls}
+            for name in ("regression", "classification")
+        }
+        state.update({"phase": "maia_training_start", "worker_processes": config.runtime.worker_threads})
+        model_run = train_checkpoint(
+            Path(launch["checkpoint"]), config, split_file=Path(launch["outer_split_file"]),
+            model_family="lightgbm", classification_strategy="multiclass",
+            feature_extension=Path(launch["feature_extension"]),
+            regression_parameters=parameters["regression"],
+            classification_parameters=parameters["classification"],
+            tuning_metadata={
+                "mode": "reused_fixed_parameters",
+                "reference_run": str(reference),
+                "reference_manifest_sha256": sha256_file(reference / "artifact_manifest.json"),
+            }, progress=state.update,
+        )
+        state.update({"phase": "maia_training_finished", "model_run": str(model_run)})
+        return True
     if launch["mode"] in {"maia-pilot", "maia-full", "maia-benchmark", "maia-extract"}:
         from chess_complexity.maia.experiment import supervised
         mode = {"maia-pilot": "pilot", "maia-full": "full", "maia-benchmark": "benchmark",
                 "maia-extract": "standalone"}[launch["mode"]]
-        extension = (directory / "maia_extension" if mode in {"pilot", "full", "standalone"}
-                     else Path(launch["feature_extension"]))
+        extension = (
+            Path(launch["feature_extension"])
+            if mode == "standalone" and launch.get("feature_extension") is not None
+            else directory / "maia_extension"
+            if mode in {"pilot", "full", "standalone"}
+            else Path(launch["feature_extension"])
+        )
         options = {
             "config": config, "checkpoint": Path(launch["checkpoint"]),
             "extension": extension, "output": directory / "maia_comparison",
@@ -300,7 +332,7 @@ def run(directory: Path) -> int:
 
 def _validate_strategy_inputs(mode: str, checkpoint: Any, outer_split_file: Any, inner_split_file: Any = None,
                               tuning_folds_file: Any = None) -> None:
-    if mode in {"classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full"}:
+    if mode in {"classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-train"}:
         if checkpoint is None or outer_split_file is None:
             raise ValueError("This benchmark requires an exact checkpoint and outer split file.")
         if not Path(checkpoint).is_dir() or not Path(outer_split_file).is_file():
@@ -320,6 +352,7 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
           checkpoint: Path | None = None, outer_split_file: Path | None = None,
           inner_split_file: Path | None = None, tuning_folds_file: Path | None = None,
           baseline_run: Path | None = None, maia_weights: Path | None = None,
+          reference_run: Path | None = None,
           feature_extension: Path | None = None, maia_extension: Path | None = None,
           stockfish_engine: Path | None = None, stockfish_nodes: int = 500_000,
           stockfish_stability_nodes: int = 1_000_000, stockfish_policy_mass: float = 0.95,
@@ -340,6 +373,14 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
     if mode == "maia-extract" and (checkpoint is None or maia_weights is None
                                    or not checkpoint.is_dir() or not maia_weights.is_file()):
         raise ValueError("Standalone Maia extraction requires an exact checkpoint and local weights.")
+    if mode == "maia-extract" and feature_extension is not None and not feature_extension.is_dir():
+        raise ValueError("A Maia extraction resume directory must already exist.")
+    if mode == "maia-train" and (
+        checkpoint is None or outer_split_file is None or feature_extension is None or reference_run is None
+        or not checkpoint.is_dir() or not outer_split_file.is_file() or not feature_extension.is_dir()
+        or not reference_run.is_dir()
+    ):
+        raise ValueError("Maia training requires checkpoint, saved game splits, sealed extension, and reference run.")
     if mode == "maia-benchmark" and (checkpoint is None or feature_extension is None
                                      or not checkpoint.is_dir() or not feature_extension.is_dir()):
         raise ValueError("Maia benchmark requires an exact checkpoint and completed extension.")
@@ -369,6 +410,7 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
         "inner_split_file": str(inner_split_file.resolve()) if inner_split_file else None,
         "tuning_folds_file": str(tuning_folds_file.resolve()) if tuning_folds_file else None,
         "baseline_run": str(baseline_run.resolve()) if baseline_run else None,
+        "reference_run": str(reference_run.resolve()) if reference_run else None,
         "maia_weights": str(maia_weights.resolve()) if maia_weights else None,
         "feature_extension": str(feature_extension.resolve()) if feature_extension else None,
         "maia_extension": str(maia_extension.resolve()) if maia_extension else None,
@@ -411,7 +453,7 @@ def main() -> int:
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
     launch_parser.add_argument(
-        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-stockfish-pilot"),
+        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-train", "maia-stockfish-pilot"),
         default="extract-benchmark",
     )
     launch_parser.add_argument("--checkpoint", type=Path)
@@ -419,6 +461,7 @@ def main() -> int:
     launch_parser.add_argument("--inner-split-game-ids", type=Path)
     launch_parser.add_argument("--tuning-fold-game-ids", type=Path)
     launch_parser.add_argument("--baseline-run", type=Path)
+    launch_parser.add_argument("--reference-run", type=Path)
     launch_parser.add_argument("--maia-weights", type=Path)
     launch_parser.add_argument("--feature-extension", type=Path)
     launch_parser.add_argument("--maia-extension", type=Path)
@@ -437,6 +480,7 @@ def main() -> int:
           mode=args.mode, checkpoint=args.checkpoint, outer_split_file=args.outer_split_game_ids,
           inner_split_file=args.inner_split_game_ids, tuning_folds_file=args.tuning_fold_game_ids,
           baseline_run=args.baseline_run, maia_weights=args.maia_weights,
+          reference_run=args.reference_run,
           feature_extension=args.feature_extension, maia_extension=args.maia_extension,
           stockfish_engine=args.stockfish_engine, stockfish_nodes=args.stockfish_nodes,
           stockfish_stability_nodes=args.stockfish_stability_nodes,
