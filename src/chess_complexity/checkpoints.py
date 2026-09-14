@@ -74,6 +74,10 @@ def effective_extraction_config(
 ) -> dict[str, Any]:
     return {
         "checkpoint_version": CHECKPOINT_VERSION,
+        "maia_context_source": (
+            source_identity(config.maia_context_csv, pd.read_csv(config.maia_context_csv, nrows=0).columns.tolist())
+            if config.maia_context_csv is not None else None
+        ),
         "extractor": extractor_identity(),
         "sample_games": config.sample_games if games is None else games,
         "sample_games_randomly": config.sample_games_randomly if random_sample is None else random_sample,

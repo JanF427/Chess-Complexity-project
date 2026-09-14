@@ -38,7 +38,7 @@ from chess_complexity.modeling.training import (
 matplotlib.use("Agg", force=True)
 
 
-REPORT_VERSION = 2
+REPORT_VERSION = 3
 DEFAULT_SAMPLE_SIZE = 1_000
 DEFAULT_SAMPLE_SEED = 46
 DEFAULT_TIME_BUDGET_MINUTES = 20.0
@@ -106,7 +106,7 @@ def _run_split(run: Path, checkpoint_games: set[Any]) -> pd.DataFrame:
 
 
 def _validate_runs(
-    runs: tuple[Path, Path], checkpoint: Path, frame: pd.DataFrame, config: ProjectConfig,
+    runs: tuple[Path, ...], checkpoint: Path, frame: pd.DataFrame, config: ProjectConfig,
 ) -> tuple[list[dict[str, Any]], list[str], list[str], pd.DataFrame]:
     checkpoint_meta = _read_json(checkpoint / METADATA_NAME)
     expected_sha = checkpoint_meta.get("checkpoint_sha256")
@@ -142,7 +142,12 @@ def _validate_runs(
             raise TrainingContractError("Saved target definitions or five-class ordering disagree with configuration.")
         if metadata.get("identities", {}).get("feature_order") != fingerprint({"columns": columns}):
             raise TrainingContractError("Saved model feature-order identity is invalid.")
-        if columns != checkpoint_meta.get("predictor_columns"):
+        extension = None
+        if metadata.get("identities", {}).get("feature_extension") is not None:
+            from chess_complexity.maia.inference import extension_contract
+
+            extension = extension_contract(metadata, checkpoint_meta.get("predictor_columns"), columns)
+        if extension is None and columns != checkpoint_meta.get("predictor_columns"):
             raise TrainingContractError("Saved feature order disagrees with the checkpoint predictor manifest.")
         if metadata.get("identities", {}).get("checkpoint") != metadata.get("checkpoint"):
             raise TrainingContractError("Saved checkpoint identities disagree internally.")
@@ -161,6 +166,7 @@ def _validate_runs(
         run_data.append({
             "path": run, "name": run.name, "metadata": metadata, "regression": regression,
             "raw_classifier": raw_classifier, "calibrated": calibrated,
+            "extension": extension,
         })
     assert expected_columns is not None and expected_classes is not None and expected_split is not None
     return run_data, expected_columns, expected_classes, expected_split
@@ -402,8 +408,11 @@ def _write_report(
         "<p>CPL values are in pawn units; regression explains log1p(CPL clipped to the saved cap). The TreeSHAP reference uses training-path counts recorded in each fitted tree. Red/blue ranking bars summarize the sign of a Spearman association, while the direction plots show individual sampled contributions and can reveal nonlinear patterns.</p>",
         "<p>Export tables: <a href='global_feature_rankings.csv'>all rankings</a> · <a href='model_comparison.csv'>comparison</a> · <a href='sampled_positions.csv'>sample keys</a> · <a href='sampled_features.csv'>sample features</a> · <a href='local_contributions.csv'>all local contributions</a> · <a href='verification.json'>reconstruction checks</a>. Charts and boards are individual image files. Final total runtime is in <a href='completion.json'>completion.json</a>.</p>",
         "<details><summary>Provenance and exact feature order</summary><pre>" + html.escape(json.dumps({key: value for key, value in metadata.items() if key != "elapsed_seconds"}, indent=2)) + "</pre></details>",
-        "<h2>Model comparison</h2>", _html_table(comparison),
-        "<p>Overlap counts shared top-20 features. Rank correlation uses average ranks for tied importances, including unused features. These measure agreement on this sample and do not identify a winning model.</p>",
+        ("<h2>Model comparison</h2>" + _html_table(comparison)
+         + "<p>Overlap counts shared top-20 features. Rank correlation uses average ranks for tied importances, including unused features. These measure agreement on this sample and do not identify a winning model.</p>"
+         if not comparison.empty else "<p>Single-model explanation; no model comparison was requested.</p>"),
+        ("<p>Maia-derived features are cached inputs to LightGBM. These attributions explain LightGBM, not the Maia neural network. Maia evidence remains preliminary because training-data overlap has not been excluded.</p>"
+         if any(item["identities"].get("feature_extension") for item in metadata["model_identities"]) else ""),
         "<h2>Global feature rankings</h2>",
     ]
     for output in ["log_cpl", *classes]:
@@ -438,18 +447,18 @@ def _write_report(
 
 
 def explain_models(
-    model_runs: tuple[Path, Path], checkpoint: Path, config: ProjectConfig, *, sample_size: int = DEFAULT_SAMPLE_SIZE,
+    model_runs: tuple[Path, ...], checkpoint: Path, config: ProjectConfig, *, sample_size: int = DEFAULT_SAMPLE_SIZE,
     sample_seed: int = DEFAULT_SAMPLE_SEED, time_budget_minutes: float = DEFAULT_TIME_BUDGET_MINUTES,
-    worker_threads: int = 12,
+    worker_threads: int = 12, feature_extension: Path | None = None,
 ) -> Path:
     """Enforce the loading/analysis/report deadline in a disposable spawned process."""
     validate_config(config)
     if (sample_size <= 0 or worker_threads <= 0 or sample_seed < 0
             or not math.isfinite(time_budget_minutes) or time_budget_minutes <= 0):
         raise TrainingContractError("SHAP sample size, worker threads, and time budget must be positive.")
-    if len(model_runs) != 2 or len({path.resolve() for path in model_runs}) != 2:
-        raise TrainingContractError("Exactly two distinct saved model runs are required.")
-    if model_runs[0].name == model_runs[1].name:
+    if len(model_runs) not in (1, 2) or len({path.resolve() for path in model_runs}) != len(model_runs):
+        raise TrainingContractError("One or two distinct saved model runs are required.")
+    if len({path.name for path in model_runs}) != len(model_runs):
         raise TrainingContractError("Model run basenames must be distinct to prevent output collisions.")
     started = time.monotonic()
     deadline = started + time_budget_minutes * 60
@@ -463,7 +472,7 @@ def explain_models(
     try:
         outcome = _run_worker(_analysis_worker, (
             runs, checkpoint, config, sample_size, sample_seed, worker_threads,
-            temporary, started, deadline,
+            temporary, started, deadline, feature_extension,
         ), deadline)
         status = outcome.get("status", "failed")
         if status != "complete":
@@ -496,15 +505,25 @@ def explain_models(
 
 
 def _analysis_worker(
-    runs: tuple[Path, Path], checkpoint: Path, config: ProjectConfig, sample_size: int,
-    sample_seed: int, worker_threads: int, temporary: Path, started: float, deadline: float, result: Any,
+    runs: tuple[Path, ...], checkpoint: Path, config: ProjectConfig, sample_size: int,
+    sample_seed: int, worker_threads: int, temporary: Path, started: float, deadline: float,
+    feature_extension: Path | None, result: Any,
 ) -> None:
     try:
         _check_deadline(deadline)
         frame = load_checkpoint(checkpoint, config)
         run_data, columns, classes, split = _validate_runs(runs, checkpoint, frame, config)
-        sample = _sample_rows(frame, split, columns, config, sample_size, sample_seed)
+        parent = _read_json(checkpoint / METADATA_NAME)
+        sample = _sample_rows(frame, split, parent["predictor_columns"], config, sample_size, sample_seed)
         del frame
+        extension = run_data[0]["extension"]
+        if feature_extension is not None and extension is None:
+            raise TrainingContractError("A feature extension override requires a Maia-enabled model.")
+        if extension is not None:
+            from chess_complexity.maia.inference import cached_rows
+
+            sample = cached_rows(extension, sample, parent, feature_extension)
+        _check_deadline(deadline)
         features = _numeric_features(sample[columns])
         charts = temporary / "charts"
         charts.mkdir()
@@ -563,15 +582,18 @@ def _analysis_worker(
                     }))
         comparison_rows = []
         outputs = ["log_cpl", *classes]
-        left, right = run_data[0]["name"], run_data[1]["name"]
-        for output in outputs:
+        left = run_data[0]["name"]
+        right = run_data[1]["name"] if len(run_data) == 2 else None
+        for output in outputs if right is not None else []:
             left_table = globals_.loc[(globals_.model == left) & (globals_.output == output)].set_index("feature")
             right_table = globals_.loc[(globals_.model == right) & (globals_.output == output)].set_index("feature")
             top_left, top_right = set(left_table.head(TOP_FEATURES).index), set(right_table.head(TOP_FEATURES).index)
             comparison_rows.append({"output": output, "left_model": left, "right_model": right,
                                     "top_20_overlap": len(top_left & top_right), "top_20_jaccard": len(top_left & top_right) / len(top_left | top_right),
                                     "rank_spearman": left_table["rank"].corr(right_table["rank"], method="spearman")})
-        comparison = pd.DataFrame(comparison_rows)
+        comparison = pd.DataFrame(comparison_rows, columns=[
+            "output", "left_model", "right_model", "top_20_overlap", "top_20_jaccard", "rank_spearman",
+        ])
         sample_columns = ["game_id", "ply_number", "pre_fen", "MoveUCI", "raw_cpl", "observed_class", "preassigned_data_split"]
         sample[sample_columns].to_csv(temporary / "sampled_positions.csv", index=False)
         sample[["game_id", "ply_number", *columns]].to_csv(temporary / "sampled_features.csv", index=False)
@@ -584,7 +606,8 @@ def _analysis_worker(
         provenance = {
             "report_version": REPORT_VERSION, "status": "complete", "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "model_runs": [str(path) for path in runs], "checkpoint": str(checkpoint),
-            "model_identities": [{"name": model["name"], "tuning_role": model["metadata"].get("tuning", {}).get("role"),
+            "feature_extension": str((feature_extension or Path(extension["path"])).resolve()) if extension else None,
+            "model_identities": [{"name": model["name"], "tuning_role": (model["metadata"].get("tuning") or {}).get("role"),
                                   "identities": model["metadata"]["identities"],
                                   "artifact_manifest": _read_json(model["path"] / "artifact_manifest.json")} for model in run_data],
             "sample_size": sample_size, "sample_seed": sample_seed, "sample_partition": "inner_validation_test",

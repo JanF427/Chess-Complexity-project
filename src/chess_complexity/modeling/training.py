@@ -87,6 +87,41 @@ class TrainingContractError(ValueError):
     """Raised when a checkpoint, split, or saved model cannot be used safely."""
 
 
+def filter_pre_move_clock(frame: pd.DataFrame, minimum_seconds: float = 30.0) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Keep only known pre-move clocks at or above a declared population boundary."""
+    if not math.isfinite(minimum_seconds) or minimum_seconds < 0:
+        raise TrainingContractError("Minimum pre-move clock must be finite and nonnegative.")
+    if "own_pre_move_clock_seconds" not in frame:
+        raise TrainingContractError("Clock-filtered training requires own_pre_move_clock_seconds.")
+    clock = pd.to_numeric(frame["own_pre_move_clock_seconds"], errors="coerce")
+    kept = frame.loc[clock.ge(minimum_seconds)].copy()
+    if kept.empty:
+        raise TrainingContractError("Clock filter removed every training row.")
+    counts = {split: {
+        "assigned_games": int(frame.loc[frame[SPLIT_COLUMN] == split, "game_id"].nunique()),
+        "retained_games": int(kept.loc[kept[SPLIT_COLUMN] == split, "game_id"].nunique()),
+        "assigned_rows": int((frame[SPLIT_COLUMN] == split).sum()),
+        "retained_rows": int((kept[SPLIT_COLUMN] == split).sum()),
+    } for split in SPLITS}
+    return kept, {"minimum_pre_move_seconds": float(minimum_seconds), "missing": "excluded", "counts": counts}
+
+
+def _apply_training_row_selector(frame: pd.DataFrame, config: ProjectConfig) -> pd.DataFrame:
+    """Restrict model rows while retaining complete games in the checkpoint for Maia context."""
+    column = config.training_row_selector_column
+    if column is None:
+        return frame
+    if column not in frame:
+        raise TrainingContractError(f"Configured training-row selector is missing: {column}.")
+    selected = frame[column]
+    if selected.isna().any() or not selected.isin([True, False, 0, 1]).all():
+        raise TrainingContractError("Training-row selector must contain only true/false values.")
+    output = frame.loc[selected.astype(bool)].copy()
+    if output.empty:
+        raise TrainingContractError("Training-row selector removed every row.")
+    return output
+
+
 def _pipeline(estimator: Any, *, scale: bool = False) -> Pipeline:
     steps: list[tuple[str, Any]] = [
         ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
@@ -491,6 +526,20 @@ def _classification_metrics(y: np.ndarray, probabilities: np.ndarray, names: lis
     return result, _band_metrics(y, probabilities, names)
 
 
+def _natural_prior_adjustment(probabilities: np.ndarray, natural_prior: np.ndarray,
+                              training_prior: np.ndarray) -> np.ndarray:
+    """Move balanced-sample probabilities onto the calibration population prior."""
+    if probabilities.ndim != 2 or probabilities.shape[1] != len(natural_prior):
+        raise TrainingContractError("Probability and prior dimensions differ.")
+    if (natural_prior <= 0).any() or (training_prior <= 0).any():
+        raise TrainingContractError("Prior correction requires every class in train and calibration.")
+    adjusted = probabilities * (natural_prior / training_prior)[None, :]
+    adjusted /= adjusted.sum(axis=1, keepdims=True)
+    if not np.isfinite(adjusted).all() or not np.allclose(adjusted.sum(axis=1), 1.0):
+        raise TrainingContractError("Prior-corrected probabilities are invalid.")
+    return adjusted
+
+
 def _calibration_data(y: np.ndarray, probabilities: np.ndarray, names: list[str], kind: str) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     for index, name in enumerate(names):
@@ -594,13 +643,22 @@ def _check_predictions(regression: np.ndarray, probabilities: np.ndarray, rows: 
 
 
 def predict_run(directory: Path, features: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    regression, _, calibrated, columns, classes = load_model_run(directory)
+    regression, raw, calibrated, columns, classes = load_model_run(directory)
     if features.columns.tolist() != columns:
         raise TrainingContractError("Prediction features must match saved training order exactly.")
     values = _numeric_features(features)
     metadata = json.loads((directory / "training_config.json").read_text(encoding="utf-8"))
     with threadpool_limits(limits=metadata.get("runtime", {}).get("worker_threads", 8)):
-        predicted, probabilities = regression.predict(values), calibrated.predict_proba(values)
+        correction = metadata.get("prior_correction") or {}
+        corrected = correction.get("recommended_probability_type") == "raw_prior_adjusted"
+        predicted = regression.predict(values)
+        probabilities = (raw if corrected else calibrated).predict_proba(values)
+        if corrected:
+            probabilities = _natural_prior_adjustment(
+                probabilities,
+                np.asarray([correction["calibration_prior"][name] for name in classes]),
+                np.asarray([correction["training_prior"][name] for name in classes]),
+            )
     _check_predictions(predicted, probabilities, len(values), len(classes))
     return predicted, probabilities
 
@@ -669,12 +727,31 @@ class PreparedTraining:
 
 
 def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path | None = None,
-                     *, require_classes: bool = True) -> PreparedTraining:
+                     *, require_classes: bool = True,
+                     feature_extension: Path | None = None) -> PreparedTraining:
     validate_config(config)
-    frame = load_checkpoint(checkpoint, config)
+    frame = load_checkpoint(checkpoint, config).sort_values(["game_id", "ply_number"]).reset_index(drop=True)
     predictors = _load_predictors(checkpoint, frame)
+    extension_record = None
+    if feature_extension is not None:
+        from chess_complexity.maia.extension import join_extension, load_extension
+        from chess_complexity.maia.features import EXTENSION_COLUMNS
+
+        checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
+        additional = load_extension(feature_extension, frame, checkpoint_metadata)
+        frame = join_extension(frame, additional)
+        predictors = [*predictors, *EXTENSION_COLUMNS]
+        extension_record = {
+            "path": str(feature_extension.resolve()),
+            "seal_sha256": sha256_file(feature_extension / "completion.json"),
+            "identity_sha256": sha256_file(feature_extension / "identity.json"),
+            "settings": json.loads((feature_extension / "identity.json").read_text(encoding="utf-8"))["settings"],
+            "dependency": json.loads((feature_extension / "dependency.json").read_text(encoding="utf-8")),
+            "columns": EXTENSION_COLUMNS,
+        }
     frame[predictors] = _numeric_features(frame[predictors])
     frame = assign_splits(_target_frame(frame, config), config, split_file)
+    frame = _apply_training_row_selector(frame, config)
     if require_classes:
         _require_classes(frame, config)
     checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
@@ -684,8 +761,10 @@ def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path |
                        "extraction_fingerprint": checkpoint_metadata["extraction_fingerprint"]},
         "feature_order": fingerprint({"columns": predictors}),
         "target": fingerprint(asdict(config.targets)),
+        "training_row_selector": fingerprint({"column": config.training_row_selector_column}),
         "split": fingerprint({"games": frame[["game_id", SPLIT_COLUMN]].drop_duplicates()
                               .sort_values("game_id").to_dict("records")}),
+        **({"feature_extension": extension_record} if extension_record is not None else {}),
     }
     return PreparedTraining(frame, predictors, identities)
 
@@ -742,13 +821,18 @@ def train_checkpoint(
     checkpoint: Path, config: ProjectConfig, *, split_file: Path | None = None,
     model_family: str | None = None, classification_strategy: str | None = None,
     _prepared: PreparedTraining | None = None,
+    feature_extension: Path | None = None,
     progress: ProgressCallback | None = None,
     regression_parameters: dict[str, Any] | None = None,
     classification_parameters: dict[str, Any] | None = None,
     tuning_metadata: dict[str, Any] | None = None,
 ) -> Path:
     started = time.monotonic()
-    prepared = _prepared or prepare_training(checkpoint.resolve(), config, split_file)
+    if _prepared is not None and feature_extension is not None:
+        raise TrainingContractError("Prepared training already fixes its feature set; do not add an extension again.")
+    prepared = _prepared or prepare_training(
+        checkpoint.resolve(), config, split_file, feature_extension=feature_extension,
+    )
     with threadpool_limits(limits=config.runtime.worker_threads), warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter("always")
         return _train_prepared(
@@ -832,6 +916,34 @@ def _train_prepared(
         regression_prediction = regressor.predict(X_test)
         raw_probability = classifier.predict_proba(X_test)
         calibrated_probability = calibrator.predict_proba(X_test)
+        prior_correction = None
+        if config.training_row_selector_column is not None:
+            training_prior = np.bincount(train[CLASS_COLUMN], minlength=len(names)) / len(train)
+            natural_prior = np.bincount(calibration[CLASS_COLUMN], minlength=len(names)) / len(calibration)
+            if np.allclose(training_prior, np.full(len(names), 1 / len(names)), atol=1e-12):
+                raw_prior_adjusted_probability = _natural_prior_adjustment(
+                    raw_probability, natural_prior, training_prior,
+                )
+                calibrated_prior_adjusted_probability = _natural_prior_adjustment(
+                    calibrated_probability, natural_prior, training_prior,
+                )
+                prior_correction = {
+                    "recommended_probability_type": "raw_prior_adjusted",
+                    "formula": "p(k|x) * calibration_prior(k) / training_prior(k), then normalize",
+                    "training_prior": dict(zip(names, training_prior.tolist(), strict=True)),
+                    "calibration_prior": dict(zip(names, natural_prior.tolist(), strict=True)),
+                }
+            else:
+                raw_prior_adjusted_probability = raw_probability
+                calibrated_prior_adjusted_probability = calibrated_probability
+                prior_correction = {
+                    "status": "not_applied",
+                    "reason": "training rows are not exactly class-balanced",
+                    "training_prior": dict(zip(names, training_prior.tolist(), strict=True)),
+                }
+        else:
+            raw_prior_adjusted_probability = raw_probability
+            calibrated_prior_adjusted_probability = calibrated_probability
         raw_independent = (
             classifier.predict_independent_proba(X_test) if strategy == "one-vs-rest" else None
         )
@@ -850,6 +962,12 @@ def _train_prepared(
         )
         raw_metrics, raw_band_metrics = _classification_metrics(test[CLASS_COLUMN].to_numpy(), raw_probability, names)
         calibrated_metrics, calibrated_band_metrics = _classification_metrics(test[CLASS_COLUMN].to_numpy(), calibrated_probability, names)
+        raw_prior_adjusted_metrics, raw_prior_adjusted_band_metrics = _classification_metrics(
+            test[CLASS_COLUMN].to_numpy(), raw_prior_adjusted_probability, names,
+        )
+        calibrated_prior_adjusted_metrics, calibrated_prior_adjusted_band_metrics = _classification_metrics(
+            test[CLASS_COLUMN].to_numpy(), calibrated_prior_adjusted_probability, names,
+        )
         independent_band_metrics: dict[str, pd.DataFrame] = {}
         if raw_independent is not None and calibrated_independent is not None:
             independent_band_metrics = {
@@ -859,6 +977,8 @@ def _train_prepared(
         calibration_data = pd.concat([
             _calibration_data(test[CLASS_COLUMN].to_numpy(), raw_probability, names, "raw"),
             _calibration_data(test[CLASS_COLUMN].to_numpy(), calibrated_probability, names, "calibrated"),
+            _calibration_data(test[CLASS_COLUMN].to_numpy(), raw_prior_adjusted_probability, names, "raw_prior_adjusted"),
+            _calibration_data(test[CLASS_COLUMN].to_numpy(), calibrated_prior_adjusted_probability, names, "calibrated_prior_adjusted"),
         ], ignore_index=True)
         timings["evaluation_seconds"] = time.monotonic() - stage
         pd.DataFrame({"column": predictors}).to_csv(temporary / "feature_columns.csv", index=False)
@@ -872,9 +992,17 @@ def _train_prepared(
         joblib.dump(calibrator, temporary / "classification_calibrated_model.joblib")
         timings["serialization_seconds"] = time.monotonic() - stage
         _write_json(temporary / "regression_metrics.json", regression_metrics)
-        _write_json(temporary / "classification_metrics.json", {"raw": raw_metrics, "calibrated": calibrated_metrics})
+        _write_json(temporary / "classification_metrics.json", {
+            "raw": raw_metrics, "calibrated": calibrated_metrics,
+            "raw_prior_adjusted": raw_prior_adjusted_metrics,
+            "calibrated_prior_adjusted": calibrated_prior_adjusted_metrics,
+        })
         raw_band_metrics.assign(probability_type="raw").to_csv(temporary / "classification_band_metrics.csv", index=False)
         calibrated_band_metrics.assign(probability_type="calibrated").to_csv(temporary / "classification_band_metrics_calibrated.csv", index=False)
+        pd.concat([
+            raw_prior_adjusted_band_metrics.assign(probability_type="raw_prior_adjusted"),
+            calibrated_prior_adjusted_band_metrics.assign(probability_type="calibrated_prior_adjusted"),
+        ], ignore_index=True).to_csv(temporary / "classification_band_metrics_prior_adjusted.csv", index=False)
         for kind, metrics in independent_band_metrics.items():
             metrics.assign(probability_type=f"{kind}_independent").to_csv(
                 temporary / f"classification_band_metrics_{kind}_independent.csv", index=False,
@@ -888,6 +1016,8 @@ def _train_prepared(
         for index, name in enumerate(names):
             predictions[f"raw_probability_{name}"] = raw_probability[:, index]
             predictions[f"calibrated_probability_{name}"] = calibrated_probability[:, index]
+            predictions[f"raw_prior_adjusted_probability_{name}"] = raw_prior_adjusted_probability[:, index]
+            predictions[f"calibrated_prior_adjusted_probability_{name}"] = calibrated_prior_adjusted_probability[:, index]
             if raw_independent is not None and calibrated_independent is not None:
                 predictions[f"raw_independent_probability_{name}"] = raw_independent[:, index]
                 predictions[f"calibrated_independent_probability_{name}"] = calibrated_independent[:, index]
@@ -901,7 +1031,9 @@ def _train_prepared(
             "run_version": RUN_VERSION, "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "model_family": family, "classification_strategy": strategy,
             "probability_semantics": (
-                "five mutually exclusive multiclass probabilities" if strategy == "multiclass"
+                "five mutually exclusive multiclass probabilities; use raw_prior_adjusted for balanced training"
+                if strategy == "multiclass" and (prior_correction or {}).get("recommended_probability_type") == "raw_prior_adjusted"
+                else "five mutually exclusive multiclass probabilities" if strategy == "multiclass"
                 else "five independent binary scores plus row-normalized five-column common-interface probabilities"
             ),
             "checkpoint": prepared.identities["checkpoint"],
@@ -926,7 +1058,11 @@ def _train_prepared(
             "runtime": {"worker_threads": config.runtime.worker_threads, "device": config.runtime.device},
             "preset": preset, "regression_parameters": _resolved_parameters(regressor),
             "classification_parameters": _resolved_parameters(classifier),
-            "tuning_enabled": tuning_metadata is not None, "tuning": tuning_metadata,
+            "tuning_enabled": bool(tuning_metadata and tuning_metadata.get("mode") not in {
+                "reused_fixed_parameters",
+            }),
+            "tuning": tuning_metadata,
+            "prior_correction": prior_correction,
             "sklearn_version": sklearn.__version__, "python": platform.python_version(), "split_counts": split_counts,
             "library_versions": {name: version(name) for name in libraries},
             "timings": timings,

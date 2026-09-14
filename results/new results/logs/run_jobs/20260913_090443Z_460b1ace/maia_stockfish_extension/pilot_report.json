@@ -1,0 +1,62 @@
+{
+  "status": "complete",
+  "positions": 50,
+  "stability_positions": 10,
+  "nodes": {
+    "pilot": 100000,
+    "stability": 500000
+  },
+  "policy_mass": 0.95,
+  "normalization": "conditional on evaluated moves",
+  "search_budget_drift": {
+    "positions": 10,
+    "paired_candidate_moves": 56,
+    "mean_absolute_band_probability_drift": 0.03088277076346075,
+    "maximum_absolute_band_probability_drift": 0.1782382091337294,
+    "mean_total_variation_distance": 0.07720692690865187,
+    "per_band_mean_absolute_drift": {
+      "maia_sf_probability_accurate": 0.05737520635704977,
+      "maia_sf_probability_inaccuracy": 0.05815390255739121,
+      "maia_sf_probability_mistake": 0.024696871977717777,
+      "maia_sf_probability_blunder": 0.008276160085245284,
+      "maia_sf_probability_severe_blunder": 0.005911712839899701
+    },
+    "mean_absolute_score_drift_pawns": 0.3473214285714285,
+    "maximum_absolute_score_drift_pawns": 1.2400000000000002,
+    "candidate_band_change_fraction": 0.30357142857142855,
+    "comparison_median_depth": 19.0
+  },
+  "candidate_selection_drift": {
+    "positions": 10,
+    "paired_candidate_moves": 56,
+    "mean_absolute_band_probability_drift": 0.006994120979323047,
+    "maximum_absolute_band_probability_drift": 0.03557640436335119,
+    "mean_total_variation_distance": 0.017485302448307614,
+    "per_band_mean_absolute_drift": {
+      "maia_sf_probability_accurate": 0.015683887119315724,
+      "maia_sf_probability_inaccuracy": 0.003582685562428148,
+      "maia_sf_probability_mistake": 0.008889816171185491,
+      "maia_sf_probability_blunder": 0.00499590549787456,
+      "maia_sf_probability_severe_blunder": 0.001818310545811302
+    },
+    "mean_absolute_score_drift_pawns": 0.0,
+    "maximum_absolute_score_drift_pawns": 0.0,
+    "candidate_band_change_fraction": 0.0,
+    "comparison_median_depth": 16.0
+  },
+  "mean_absolute_band_probability_drift": 0.03088277076346075,
+  "maximum_absolute_band_probability_drift": 0.1782382091337294,
+  "pilot_seconds": 10.344000000011874,
+  "resumed_rows": 0,
+  "stability_seconds": 7.14100000000326,
+  "all_move_reference_seconds": 7.594000000011874,
+  "mean_evaluated_probability_mass": 0.9678186818693649,
+  "maximum_omitted_probability_mass": 0.049779693665300884,
+  "legal_candidate_moves": 1527,
+  "candidate_moves": 291,
+  "median_depth": 16.0,
+  "mate_score_candidates": 7,
+  "eligible_positions": 917284,
+  "projected_full_seconds_at_pilot_rate": 189767.71392021782,
+  "limitations": "Ten-position diagnostics, not acceptance criteria. Loss is relative to the best evaluated candidate; omitted moves can change that reference. Runtime extrapolation excludes stability/reference passes."
+}

@@ -1,0 +1,11 @@
+{
+  "20260913_050242Z__lightgbm": {
+    "rows": 1000,
+    "rtol": 1e-06,
+    "atol": 1e-08,
+    "status": "passed",
+    "regression_max_absolute_error": 4.4075854077618715e-14,
+    "class_score_max_absolute_error": 9.809930645587883e-13,
+    "softmax_max_absolute_error": 1.368904989362818e-13
+  }
+}

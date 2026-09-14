@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Research tooling for chess-position complexity and move-error risk"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
   "joblib",
   "matplotlib",
@@ -24,6 +26,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+maia = [
+  "torch==2.8.0",
+  "maia3 @ https://github.com/CSSLab/maia3/archive/1e13597c42d4858b7cfd7cfdae01e297263364b2.zip",
+]
 cpu = [
   "catboost",
   "flaml[automl]",
@@ -37,6 +43,17 @@ chess-complexity = "chess_complexity.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"chess_complexity.maia" = ["upstream.json"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }
 
 [tool.pytest.ini_options]
 addopts = "-ra"

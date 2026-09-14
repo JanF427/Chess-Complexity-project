@@ -1,0 +1,6 @@
+interface:
+  display_name: "SHAP Analysis"
+  short_description: "Explain saved LightGBM and Maia-feature model runs"
+  default_prompt: "Use $shap-analysis to explain the latest completed Maia model run."
+policy:
+  allow_implicit_invocation: true

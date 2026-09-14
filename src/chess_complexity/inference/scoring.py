@@ -147,16 +147,43 @@ def _feature_columns(checkpoint: Path, metadata: dict[str, Any]) -> list[str]:
     return columns
 
 
-def _score_loaded(models: tuple[Any, Any, Any, list[str], list[str]], features: pd.DataFrame, threads: int) -> tuple[np.ndarray, np.ndarray]:
-    regression, _, calibrated, columns, classes = models
+def _score_loaded(models: tuple[Any, Any, Any, list[str], list[str]], features: pd.DataFrame, threads: int,
+                  correction: dict[str, Any] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    regression, raw, calibrated, columns, classes = models
     if features.columns.tolist() != columns:
         raise TrainingContractError("Prediction features must match saved training order exactly.")
     values = _numeric_features(features)
     with threadpool_limits(limits=threads):
         predicted = np.asarray(regression.predict(values))
-        probabilities = np.asarray(calibrated.predict_proba(values))
+        corrected = (correction or {}).get("recommended_probability_type") == "raw_prior_adjusted"
+        probabilities = np.asarray((raw if corrected else calibrated).predict_proba(values))
+        if corrected:
+            probabilities = _prior_adjusted(probabilities, correction, classes)
     _check_predictions(predicted, probabilities, len(values), len(classes))
     return predicted, probabilities
+
+
+def _score_with_metadata(models, features, training):
+    correction = training.get("prior_correction") or {}
+    if correction.get("recommended_probability_type") == "raw_prior_adjusted":
+        return _score_loaded(models, features, training["runtime"]["worker_threads"], correction)
+    return _score_loaded(models, features, training["runtime"]["worker_threads"])
+
+
+def _prior_adjusted(probabilities: np.ndarray, correction: dict[str, Any], classes: list[str]) -> np.ndarray:
+    """Apply a saved balanced-to-natural prior adjustment to model probabilities."""
+    try:
+        train = np.asarray([correction["training_prior"][name] for name in classes], dtype=float)
+        natural = np.asarray([correction["calibration_prior"][name] for name in classes], dtype=float)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TrainingContractError("Saved prior-correction metadata is invalid.") from exc
+    if (train <= 0).any() or (natural <= 0).any():
+        raise TrainingContractError("Saved prior-correction metadata contains a zero prior.")
+    adjusted = probabilities * (natural / train)[None, :]
+    adjusted /= adjusted.sum(axis=1, keepdims=True)
+    if not np.isfinite(adjusted).all() or not np.allclose(adjusted.sum(axis=1), 1.0):
+        raise TrainingContractError("Prior-adjusted probabilities are invalid.")
+    return adjusted
 
 
 def _fen_feature_row(fen: str, metadata: dict[str, Any], columns: list[str], *, clock_seconds: float | None, time_control: str | None) -> pd.DataFrame:
@@ -189,17 +216,34 @@ def _fen_feature_row(fen: str, metadata: dict[str, Any], columns: list[str], *, 
 
 
 def predict_fen(model_run: Path, fen: str, *, checkpoint_override: Path | None = None,
-                clock_seconds: float | None = None, time_control: str | None = None) -> dict[str, Any]:
+                clock_seconds: float | None = None, time_control: str | None = None,
+                mover_rating: float | None = None, opponent_rating: float | None = None,
+                preceding_fens: list[str] | None = None, allow_history_padding: bool = False,
+                maia_weights: Path | None = None) -> dict[str, Any]:
     """Score one new position using its run's exact feature contract."""
 
     started = time.perf_counter()
     models, training = _load_run(model_run)
     checkpoint, metadata = resolve_checkpoint(model_run, checkpoint_override)
     columns = _feature_columns(checkpoint, metadata)
-    if columns != models[3]:
+    from chess_complexity.maia.inference import extension_contract, feature_row
+    extension = extension_contract(training, columns, models[3])
+    if extension is None and columns != models[3]:
         raise TrainingContractError("Checkpoint and model run feature order disagree.")
     row = _fen_feature_row(fen, metadata, columns, clock_seconds=clock_seconds, time_control=time_control)
-    predicted, probabilities = _score_loaded(models, row, training["runtime"]["worker_threads"])
+    context = None
+    if extension:
+        extra, context = feature_row(extension, fen, mover_rating=mover_rating,
+            opponent_rating=opponent_rating, preceding_fens=preceding_fens,
+            allow_history_padding=allow_history_padding, clock_seconds=clock_seconds,
+            time_control=time_control, weights=maia_weights)
+        row = pd.concat([row, extra], axis=1)
+        columns = models[3]
+    predicted, probabilities = _score_with_metadata(models, row, training)
+    probability_type = "calibrated"
+    correction = training.get("prior_correction")
+    if isinstance(correction, dict) and correction.get("recommended_probability_type") == "raw_prior_adjusted":
+        probability_type = "raw_prior_adjusted"
     bands = training["target"]["bands"]
     result_bands = []
     for index, band in enumerate(bands):
@@ -211,8 +255,10 @@ def predict_fen(model_run: Path, fen: str, *, checkpoint_override: Path | None =
     return {
         **_provenance(model_run, checkpoint, metadata, training, columns),
         "fen": fen, "predicted_log_cpl": float(predicted[0]), "bands": result_bands,
-        "clock_seconds": clock_seconds if metadata["extraction"].get("use_clock") else None,
-        "time_control": time_control if metadata["extraction"].get("use_clock") else None,
+        "probability_type": probability_type,
+        "maia_context": context,
+        "clock_seconds": clock_seconds if extension or metadata["extraction"].get("use_clock") else None,
+        "time_control": time_control if extension or metadata["extraction"].get("use_clock") else None,
         "elapsed_ms": (time.perf_counter() - started) * 1000,
         "warning": "Probabilities are estimates for this position and do not establish generalization beyond the training population.",
     }
@@ -259,7 +305,7 @@ def _timestamped_directory(root: Path) -> Path:
 
 
 def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: int, max_games: int,
-                      output_root: Path) -> tuple[Path, dict[str, Any]]:
+                      output_root: Path, extension_override: Path | None = None) -> tuple[Path, dict[str, Any]]:
     """Score a bounded, saved game split without reading the source CSV."""
 
     if split not in {"train", "calibration", "test"}:
@@ -273,7 +319,9 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
     resolved, metadata = resolve_checkpoint(model_run, checkpoint, verify_artifact=True,
                                              verify_extractor=False)
     columns = _feature_columns(resolved, metadata)
-    if columns != models[3]:
+    from chess_complexity.maia.inference import cached_rows, extension_contract
+    extension = extension_contract(training, columns, models[3])
+    if extension is None and columns != models[3]:
         raise TrainingContractError("Checkpoint and model run feature order disagree.")
     artifact = resolved / str(metadata["checkpoint_file"])
     try:
@@ -300,14 +348,17 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
     selected_games = sorted(eligible_games)[:max_games]
     selected = frame.loc[frame["game_id"].isin(selected_games)].copy().reset_index(drop=True)
     del frame
+    if extension:
+        selected = cached_rows(extension, selected, metadata, extension_override)
+        columns = models[3]
     if selected.empty:
         raise TrainingContractError("No checkpoint positions remain in the requested saved split.")
     predicted = np.empty(len(selected))
     probabilities = np.empty((len(selected), len(models[4])))
     for start in range(0, len(selected), BATCH_ROWS):
         end = min(start + BATCH_ROWS, len(selected))
-        predicted[start:end], probabilities[start:end] = _score_loaded(
-            models, selected.iloc[start:end][columns], training["runtime"]["worker_threads"],
+        predicted[start:end], probabilities[start:end] = _score_with_metadata(
+            models, selected.iloc[start:end][columns], training,
         )
     classes = models[4]
     for index, name in enumerate(classes):
@@ -341,6 +392,7 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
         summary = {
             **_provenance(model_run, resolved, metadata, training, columns),
             "status": "complete", "split": split,
+            "probability_type": (training.get("prior_correction") or {}).get("recommended_probability_type", "calibrated"),
             "split_sha256": sha256_file(model_run / "split_game_ids.csv"),
             "selected_game_ids": selected_games, "eligible_positions": eligible_positions,
             "batch_rows": BATCH_ROWS,

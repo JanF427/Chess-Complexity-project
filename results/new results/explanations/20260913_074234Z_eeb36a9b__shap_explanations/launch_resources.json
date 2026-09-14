@@ -1,0 +1,16 @@
+{
+  "record_scope": "Pre-launch observations for the requested SHAP analysis on 2026-09-13",
+  "total_visible_memory_kib": 64607084,
+  "available_memory_kib": 43969584,
+  "free_disk_bytes": 312931565568,
+  "competing_python_jobs_observed": 0,
+  "device": "cpu",
+  "accelerator_status": "not used; no GPU configuration requested",
+  "worker_threads": 12,
+  "sample_size": 1000,
+  "sample_seed": 46,
+  "time_budget_minutes": 20,
+  "config": "configs/maia_pilot.toml",
+  "code_git_revision": "e315e34",
+  "code_state": "Single-model Maia SHAP extension validated by 28 targeted tests and a rerun of the regression test for null tuning metadata."
+}

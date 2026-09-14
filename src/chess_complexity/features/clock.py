@@ -41,9 +41,12 @@ def add_clock_features(df: pd.DataFrame) -> pd.DataFrame:
     df["time_control_base_seconds"] = [item[0] for item in time_controls]
     df["time_control_increment_seconds"] = [item[1] for item in time_controls]
 
-    df["_prev_own_clock_seconds"] = df.groupby(["GameNum", "Player"])[
-        "_post_move_clock_seconds"
-    ].shift(1)
+    if "PreMoveClockSeconds" in df:
+        df["_prev_own_clock_seconds"] = pd.to_numeric(df["PreMoveClockSeconds"], errors="coerce")
+    else:
+        df["_prev_own_clock_seconds"] = df.groupby(["GameNum", "Player"])[
+            "_post_move_clock_seconds"
+        ].shift(1)
     # Lichess post-move clocks already include the increment for the next turn.
     df["own_pre_move_clock_seconds"] = df["_prev_own_clock_seconds"]
 
