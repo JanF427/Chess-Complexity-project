@@ -2,7 +2,9 @@ import unittest
 from itertools import pairwise
 from pathlib import Path
 
-from chess_complexity.config import load_config
+import pytest
+
+from chess_complexity.config import ConfigError, load_config
 from chess_complexity.paths import find_project_root
 
 
@@ -50,6 +52,21 @@ class DefaultConfigTests(unittest.TestCase):
         )
         self.assertEqual(comparison.sample_games, 24_000)
         self.assertEqual(comparison.split.total_games, 23_955)
+
+
+@pytest.mark.parametrize(("original", "replacement", "error"), [
+    ("use_clock = false", 'use_clock = "false"', r"\[features\]\.use_clock.*boolean"),
+    ("worker_threads = 8", "worker_threads = 8.5", r"\[runtime\]\.worker_threads.*integer"),
+    ("worker_threads = 8", "worker_threads = true", r"\[runtime\]\.worker_threads.*integer"),
+])
+def test_invalid_toml_type_is_rejected(tmp_path, original, replacement, error):
+    root = find_project_root(Path(__file__))
+    config = (root / "configs" / "default.toml").read_text(encoding="utf-8")
+    assert original in config
+    path = tmp_path / "config.toml"
+    path.write_text(config.replace(original, replacement), encoding="utf-8")
+    with pytest.raises(ConfigError, match=error):
+        load_config(path, project_root=root)
 
 
 if __name__ == "__main__":

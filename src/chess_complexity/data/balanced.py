@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import heapq
 import json
+import os
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -12,7 +14,6 @@ import numpy as np
 import pandas as pd
 
 from chess_complexity.features.parsers import parse_clock_seconds
-
 
 BANDS = ("accurate", "inaccuracy", "mistake", "blunder", "severe_blunder")
 SELECTOR_COLUMN = "BalancedTrainingRow"
@@ -44,7 +45,8 @@ def _eligible(chunk: pd.DataFrame, last_clock: dict[tuple[int, str], float]) -> 
     first = ~pd.DataFrame({"game": games, "player": chunk.Player}).duplicated()
     previous.loc[first] = [last_clock.get((int(game), player), np.nan)
                            for game, player in zip(games.loc[first], chunk.Player.loc[first], strict=True)]
-    for (game, player), value in post.groupby([games, chunk.Player], sort=False).last().items():
+    latest = ~pd.DataFrame({"game": games, "player": chunk.Player}).duplicated(keep="last")
+    for game, player, value in zip(games[latest], chunk.Player[latest], post[latest], strict=True):
         last_clock[(int(game), player)] = value
     return previous.ge(30).to_numpy()
 
@@ -77,25 +79,7 @@ def _selected_keys(source: Path, heldout_games: set[int], target_per_band: int, 
     return {(game, move, player) for heap in heaps for _, game, move, player in heap}
 
 
-def build_complete_game_balanced_source(
-    source: Path, outer_split: Path, output: Path, manifest: Path, *, target_per_band: int = 200_000,
-    seed: int = 42, chunk_rows: int = 200_000,
-) -> dict:
-    """Write all plies for selected games; only marked rows are available to model training."""
-    split = pd.read_csv(outer_split)
-    if list(split.columns) != ["game_id", "preassigned_data_split"]:
-        raise ValueError("Outer split must contain game_id and preassigned_data_split columns.")
-    if split.game_id.duplicated().any() or not set(split.preassigned_data_split).issubset({"train", "calibration", "test"}):
-        raise ValueError("Outer split is not a valid game assignment.")
-    heldout = set(pd.to_numeric(
-        split.loc[split.preassigned_data_split.isin(["calibration", "test"]), "game_id"], errors="raise"
-    ).astype(int))
-    selected = _selected_keys(source, heldout, target_per_band, seed, chunk_rows)
-    selected_games = {game for game, _, _ in selected}
-    selected_games.update(heldout)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        raise FileExistsError(f"Refusing to overwrite existing balanced source: {output}")
+def _write_balanced_rows(source, output, selected, selected_games, heldout, chunk_rows):
     counts, rows = Counter(), 0
     clocks: dict[tuple[int, str], float] = {}
     first = True
@@ -122,16 +106,58 @@ def build_complete_game_balanced_source(
         first = False
     if first:
         raise ValueError("No complete games were selected.")
-    report = {
-        "source": {"path": str(source.resolve()), "size_bytes": source.stat().st_size,
-                   "modified_ns": source.stat().st_mtime_ns},
-        "outer_split": str(outer_split.resolve()), "output": str(output.resolve()),
-        "selector_column": SELECTOR_COLUMN, "minimum_pre_move_clock_seconds": 30,
-        "seed": seed, "target_per_band": target_per_band, "selected_model_rows_by_band": dict(counts),
-        "selected_complete_games": len(selected_games), "selected_complete_game_rows": rows,
-        "heldout_games": len(heldout), "balanced_training_games": len(selected_games - heldout),
-    }
-    manifest.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return counts, rows
+
+
+def build_complete_game_balanced_source(
+    source: Path, outer_split: Path, output: Path, manifest: Path, *, target_per_band: int = 200_000,
+    seed: int = 42, chunk_rows: int = 200_000,
+) -> dict:
+    """Write all plies for selected games; only marked rows are available to model training."""
+    if output.resolve() == manifest.resolve():
+        raise ValueError("Balanced CSV and manifest must use distinct paths.")
+    for path in (output, manifest):
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"Refusing to overwrite existing output: {path}")
+    split = pd.read_csv(outer_split)
+    if list(split.columns) != ["game_id", "preassigned_data_split"]:
+        raise ValueError("Outer split must contain game_id and preassigned_data_split columns.")
+    if split.game_id.duplicated().any() or not set(split.preassigned_data_split).issubset({"train", "calibration", "test"}):
+        raise ValueError("Outer split is not a valid game assignment.")
+    heldout = set(pd.to_numeric(
+        split.loc[split.preassigned_data_split.isin(["calibration", "test"]), "game_id"], errors="raise"
+    ).astype(int))
+    selected = _selected_keys(source, heldout, target_per_band, seed, chunk_rows)
+    selected_games = {game for game, _, _ in selected} | heldout
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        tempfile.TemporaryDirectory(prefix=".balanced-", dir=output.parent) as csv_staging,
+        tempfile.TemporaryDirectory(prefix=".balanced-", dir=manifest.parent) as manifest_staging,
+    ):
+        staged_csv = Path(csv_staging) / output.name
+        staged_manifest = Path(manifest_staging) / manifest.name
+        counts, rows = _write_balanced_rows(source, staged_csv, selected, selected_games, heldout, chunk_rows)
+        source_stat = source.stat()
+        report = {
+            "source": {"path": str(source.resolve()), "size_bytes": source_stat.st_size,
+                       "modified_ns": source_stat.st_mtime_ns},
+            "outer_split": str(outer_split.resolve()), "output": str(output.resolve()),
+            "selector_column": SELECTOR_COLUMN, "minimum_pre_move_clock_seconds": 30,
+            "seed": seed, "target_per_band": target_per_band, "selected_model_rows_by_band": dict(counts),
+            "selected_complete_games": len(selected_games), "selected_complete_game_rows": rows,
+            "heldout_games": len(heldout), "balanced_training_games": len(selected_games - heldout),
+        }
+        staged_manifest.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        # Windows rename is exclusive. On POSIX, link also refuses to replace a destination.
+        publish = os.rename if os.name == "nt" else os.link
+        staged_manifest_stat = staged_manifest.stat()
+        publish(staged_manifest, manifest)
+        try:
+            publish(staged_csv, output)
+        except OSError:
+            if manifest.exists() and os.path.samestat(manifest.stat(), staged_manifest_stat):
+                manifest.unlink()
+            raise
     return report
 
 
