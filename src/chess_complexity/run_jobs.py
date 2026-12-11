@@ -65,6 +65,10 @@ def run_lock(path: Path):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def workspace_lock_path(root: Path) -> Path:
+    return root / "results" / "new results" / "logs" / "supervised_run.lock"
+
+
 def own_child_processes() -> Any:
     """Keep children in a Windows Job; controller exit also ends its worker tree."""
     if os.name != "nt":
@@ -395,7 +399,7 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
         raise ValueError("Stockfish pilot requires positive budgets, a larger stability budget, and policy mass in (0, 1].")
     jobs = config.paths.logs_dir / "run_jobs"
     jobs.mkdir(parents=True, exist_ok=True)
-    lock_file = root / "results" / "new results" / "logs" / "supervised_run.lock"
+    lock_file = workspace_lock_path(root)
     with run_lock(lock_file):
         pass  # Fail before launching if another supervised job owns the workspace.
     directory = jobs / (datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ") + "_" + uuid.uuid4().hex[:8])

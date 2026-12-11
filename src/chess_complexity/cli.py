@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from collections.abc import Sequence
@@ -24,6 +25,7 @@ from chess_complexity.modeling.training import (
     train_checkpoint,
 )
 from chess_complexity.modeling.tuning import benchmark_tuning_methods, tune_lightgbm
+from chess_complexity.run_jobs import run_lock, workspace_lock_path
 
 
 def explain_models(*args, **kwargs):
@@ -209,19 +211,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                                weights=args.maia_weights, pilot=not args.full, batch_size=args.batch_size)
             else:
                 options.update(output=args.output, bootstrap_repeats=args.bootstrap_repeats)
-            import json
-
-            from chess_complexity.run_jobs import run_lock
-            with run_lock(config.paths.logs_dir / "supervised_run.lock"):
+            with run_lock(workspace_lock_path(config.paths.project_root)):
                 complete = supervised(mode, options, args.time_budget_minutes,
                                       progress=lambda event: print(json.dumps(event), flush=True))
             return 0 if complete else 1
         if args.command == "extract-maia-stockfish-features":
             from chess_complexity.maia.stockfish import extract
-            import json
-            from chess_complexity.run_jobs import run_lock
             bands = [band.__dict__ for band in config.targets.bands]
-            with run_lock(config.paths.logs_dir / "supervised_run.lock"):
+            with run_lock(workspace_lock_path(config.paths.project_root)):
                 output = extract(args.maia_extension, args.feature_extension, args.engine, bands,
                                  nodes=args.nodes, workers=args.workers, hash_mb=args.hash_mb,
                                  policy_mass=args.policy_mass,
@@ -261,6 +258,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "train":
             if args.automl is not None:
+                if args.feature_extension is not None:
+                    raise ConfigError("--feature-extension is not supported with --automl flaml.")
                 if args.model is not None or args.classification_strategy is not None or args.split_game_ids is not None:
                     raise ConfigError("FLAML tuning cannot be combined with fixed-model train overrides.")
                 if args.time_budget_minutes is None or args.outer_split_game_ids is None or args.inner_split_game_ids is None:
@@ -320,7 +319,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 maia_weights=args.maia_weights,
             )
             if args.format == "json":
-                import json
                 print(json.dumps(result, indent=2))
             else:
                 print(f"Model run: {result['model_run']}")

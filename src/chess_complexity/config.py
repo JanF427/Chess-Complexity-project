@@ -6,7 +6,7 @@ import math
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from chess_complexity.paths import ProjectPaths, find_project_root, resolve_project_path
 
@@ -125,6 +125,20 @@ def _required(section: dict[str, Any], key: str, section_name: str) -> Any:
     return section[key]
 
 
+_Setting = TypeVar("_Setting", bool, int)
+
+
+def _typed_setting(
+    section: dict[str, Any], key: str, section_name: str,
+    expected_type: type[_Setting], default: _Setting | None = None,
+) -> _Setting:
+    value = _required(section, key, section_name) if default is None else section.get(key, default)
+    if type(value) is not expected_type:
+        type_name = "boolean" if expected_type is bool else "integer"
+        raise ConfigError(f"[{section_name}].{key} must be a TOML {type_name}.")
+    return value
+
+
 def load_config(
     config_path: str | Path = "configs/default.toml",
     *,
@@ -181,16 +195,12 @@ def load_config(
     config = ProjectConfig(
         source_file=source_file,
         name=str(_required(project, "name", "project")),
-        random_seed=int(_required(project, "random_seed", "project")),
+        random_seed=_typed_setting(project, "random_seed", "project", int),
         paths=project_paths,
-        sample_games=int(_required(data, "sample_games", "data")),
-        sample_games_randomly=bool(
-            _required(data, "sample_games_randomly", "data")
-        ),
-        game_pool_random_seed=int(
-            _required(data, "game_pool_random_seed", "data")
-        ),
-        chunk_rows=int(_required(data, "chunk_rows", "data")),
+        sample_games=_typed_setting(data, "sample_games", "data", int),
+        sample_games_randomly=_typed_setting(data, "sample_games_randomly", "data", bool),
+        game_pool_random_seed=_typed_setting(data, "game_pool_random_seed", "data", int),
+        chunk_rows=_typed_setting(data, "chunk_rows", "data", int),
         training_row_selector_column=(
             str(data["training_row_selector_column"])
             if data.get("training_row_selector_column") is not None else None
@@ -200,19 +210,15 @@ def load_config(
             if data.get("maia_context_csv") is not None else None
         ),
         split=SplitConfig(
-            train_games=int(_required(split, "train_games", "split")),
-            calibration_games=int(
-                _required(split, "calibration_games", "split")
-            ),
-            test_games=int(_required(split, "test_games", "split")),
-            random_seed=int(_required(split, "random_seed", "split")),
+            train_games=_typed_setting(split, "train_games", "split", int),
+            calibration_games=_typed_setting(split, "calibration_games", "split", int),
+            test_games=_typed_setting(split, "test_games", "split", int),
+            random_seed=_typed_setting(split, "random_seed", "split", int),
         ),
         features=FeatureConfig(
-            use_fen=bool(_required(features, "use_fen", "features")),
-            use_clock=bool(_required(features, "use_clock", "features")),
-            use_eval_stats=bool(
-                _required(features, "use_eval_stats", "features")
-            ),
+            use_fen=_typed_setting(features, "use_fen", "features", bool),
+            use_clock=_typed_setting(features, "use_clock", "features", bool),
+            use_eval_stats=_typed_setting(features, "use_eval_stats", "features", bool),
             checkpoint_filename=str(
                 _required(features, "checkpoint_filename", "features")
             ),
@@ -220,7 +226,7 @@ def load_config(
                 str(value)
                 for value in _required(features, "fen_feature_groups", "features")
             ),
-            eval_top_j=int(_required(features, "eval_top_j", "features")),
+            eval_top_j=_typed_setting(features, "eval_top_j", "features", int),
             eval_mate_pawns=float(_required(features, "eval_mate_pawns", "features")),
             forced_line_gap_pawns=float(
                 _required(features, "forced_line_gap_pawns", "features")
@@ -238,32 +244,28 @@ def load_config(
             calibration_method=str(
                 _required(model, "calibration_method", "model")
             ),
-            regression_tuning_trials=int(
-                _required(model, "regression_tuning_trials", "model")
-            ),
-            classifier_tuning_trials=int(
-                _required(model, "classifier_tuning_trials", "model")
-            ),
+            regression_tuning_trials=_typed_setting(model, "regression_tuning_trials", "model", int),
+            classifier_tuning_trials=_typed_setting(model, "classifier_tuning_trials", "model", int),
             classifier_tuning_objective=str(
                 _required(model, "classifier_tuning_objective", "model")
             ),
-            tuning_enabled=bool(model.get("tuning_enabled", False)),
-            hist_gradient_boosting_max_iter=int(model.get("hist_gradient_boosting_max_iter", 100)),
+            tuning_enabled=_typed_setting(model, "tuning_enabled", "model", bool, False),
+            hist_gradient_boosting_max_iter=_typed_setting(
+                model, "hist_gradient_boosting_max_iter", "model", int, 100,
+            ),
             hist_gradient_boosting_learning_rate=float(
                 model.get("hist_gradient_boosting_learning_rate", 0.1)
             ),
-            hist_gradient_boosting_max_leaf_nodes=int(
-                model.get("hist_gradient_boosting_max_leaf_nodes", 31)
+            hist_gradient_boosting_max_leaf_nodes=_typed_setting(
+                model, "hist_gradient_boosting_max_leaf_nodes", "model", int, 31,
             ),
-            hist_gradient_boosting_min_samples_leaf=int(
-                model.get("hist_gradient_boosting_min_samples_leaf", 20)
+            hist_gradient_boosting_min_samples_leaf=_typed_setting(
+                model, "hist_gradient_boosting_min_samples_leaf", "model", int, 20,
             ),
         ),
         runtime=RuntimeConfig(
             log_level=str(_required(runtime, "log_level", "runtime")).upper(),
-            worker_threads=int(
-                _required(runtime, "worker_threads", "runtime")
-            ),
+            worker_threads=_typed_setting(runtime, "worker_threads", "runtime", int),
             device=str(_required(runtime, "device", "runtime")).lower(),
         ),
     )
