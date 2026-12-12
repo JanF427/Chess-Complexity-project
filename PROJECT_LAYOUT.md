@@ -8,7 +8,9 @@ This folder is organized into the following working areas:
 - `src/chess_complexity/maia/`: frozen upstream adapter, immutable feature
   extensions, fixed-parameter paired experiments, and Maia inference contracts.
 - `legacy model/`: previous Python source, tests, and archived snapshots; reference only unless a legacy edit is explicitly requested.
-- `data/`: raw CSV datasets.
+- `data/`: shared datasets. Maia scoring reads `games_with_maia_95.csv`. Pilots
+  write `games_with_maia_stockfish_pilot.csv` and full runs write
+  `games_with_maia_stockfish.csv`.
 - `results/new results/`: active trained models, metrics, FEN-search outputs, and logs.
 - `results/legacy results/`: archived outputs retained for reference.
 - `.agents/skills/`: reusable project procedures.
