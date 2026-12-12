@@ -40,6 +40,127 @@ SHAP, LightGBM, and CatBoost to the existing scientific stack, including
 pandas, python-chess, scikit-learn, XGBoost, and Optuna. The default project
 configuration remains CPU-only; this setup does not enable GPU execution.
 
+## Build a move CSV from Lichess games
+
+The optional [Lichess importer](src/chess_complexity/data/lichess.py) is an
+independent implementation of the workflow in
+[PhilipposMichaelides's processing script](https://github.com/PhilipposMichaelides/chess-complexity-and-errors/blob/9625f2d8b8d01e562e9887fade8e29732e514727/process_lichess_data_stockfish.py).
+It runs separately from extraction and training. Use an installed Stockfish
+executable on `PATH`, set `STOCKFISH_PATH`, or edit `ENGINE_PATH`.
+
+Open `src/chess_complexity/data/lichess.py` and edit the **CONFIGURATION**
+section at the top. Set either `LOCAL_SOURCE_FILES` or `SOURCE_URLS`. Both
+lists start empty to prevent accidental downloads. For a quick local check,
+use a small 3+0 Lichess PGN with Site, TimeControl, WhiteElo and BlackElo
+headers. Set `LIMIT = 2`, `MIN_ELO = 0`, `EXCLUDE_FIRST_FULL_MOVES = 0`
+and `DEPTH = 4`. Relative input paths start at the project root.
+
+Use **Run Python File** in your editor or run this command from the project root.
+
+```powershell
+python src/chess_complexity/data/lichess.py
+```
+
+Command-line options override the settings for one run. An explicit
+`--source` or `--month` replaces both input lists.
+
+```powershell
+python -m chess_complexity.data.lichess --source data/sample.pgn --limit 2 --min-elo 0 --exclude-first-full-moves 0 --depth 4 --variations 2
+python -m chess_complexity.data.lichess --help
+```
+
+For an approved download, the following command fetches the **entire monthly
+archive** from the [Lichess database](https://database.lichess.org/#standard).
+Even with a small game limit, this can take tens of gigabytes. New downloads
+are checked against [Lichess SHA-256 checksums](https://database.lichess.org/standard/sha256sums.txt)
+before caching under `data/lichess/archives/`. Later runs reuse the local file.
+
+```powershell
+python -m chess_complexity.data.lichess --month 2026-01 --limit 2
+```
+
+- List multiple months after `--month` or local `.pgn` and `.pgn.zst` files
+  after `--source`. The limit counts unique eligible games across inputs.
+  Use `--skip-csv` to skip Site URLs already in another CSV's GameID column.
+- Defaults match the reference selection of 3+0 games with both ratings at
+  least 2200, skipping the first 10 full moves and accepting up to 120,000
+  games. Use `--base-minutes 3 5 --increment-seconds 0 2` to select multiple
+  controls. Passing either option without values removes that filter.
+- Stockfish defaults to one worker, one thread, 256 MiB hash, depth 18,
+  five variations and 60 seconds per search. Set `--workers` for parallel
+  games and `--extra-depths 6 10 14 18` for optional pre-move scores.
+- Each run creates `data/lichess/<timestamp>/moves.csv` and saves
+  `progress.log`, `processing_report.txt` and `report.json` in
+  `results/new results/logs/lichess/<timestamp>/`. Failed runs retain
+  any partial CSV with a `.part` suffix. Existing datasets stay untouched.
+
+The CSV stores FEN, clock and White's evaluation after each move.
+`Eval_Var*` and `Eval_Depth*` come from the position before that move.
+CPL is the mover's loss in pawns, floored at zero, with mate scores mapped
+using 10,000 centipawns. The existing loader uses the first retained row of
+each game to reconstruct the next position, so a one-row game contributes
+no training positions.
+
+## Score an existing Maia CSV with Stockfish
+
+[process_maia_stockfish.py](src/chess_complexity/data/process_maia_stockfish.py)
+reads `data/games_with_maia_95.csv` by default. It uses
+the predictions already in that file. No PGN downloads or Maia weights are needed.
+Edit the configuration at the top of the script. Set `ENGINE_PATH` to the
+Stockfish executable and `MAIA_CSV` to the dataset. **The current configuration
+starts a full run** with `PILOT_POSITIONS = None`. To score just the first 100
+training rows with `maia_status=ok`, set `PILOT_POSITIONS = 100` before launch.
+The script accepts no command-line arguments. Use **Run Python File** or run it
+from the project root.
+
+```powershell
+python src/chess_complexity/data/process_maia_stockfish.py
+```
+
+The 32 workers share each batch of up to 500 rows, taking one row at a time.
+Adjust `NUM_WORKERS` and `BATCH_SIZE` in the script to suit the machine.
+Each worker uses a single Stockfish process
+with one thread and a 256 MiB hash table to evaluate that row's candidates
+in sequence. The script saves the batch in source order before continuing.
+
+The script counts selected rows before starting the engines. During scoring,
+the terminal progress bar shows completed rows, percentage, rows per second,
+time left and the estimated finish date and time on the local machine. The
+count includes rows with missing context or failed analysis. Each checkpoint
+adds a summary to `progress.log`, which also works when terminal output is
+redirected. On resume, the bar includes verified rows and estimates speed
+from new work only. The final CSV export starts after scoring reaches 100%.
+
+For each position, MultiPV 5 determines the Stockfish ranking. The script
+combines these moves with every retained Maia move and the human move,
+then searches each distinct resulting position once with MultiPV 1.
+Both stages use the same fixed depth, set by `DEPTH = 18` in the script.
+The CSV records the requested depth in `sf_limit_value` and the achieved depth
+and node count for each candidate when available.
+The separate searches can yield a different score order. The `sf_top_move_N`
+slots keep the original discovery order.
+
+A full run processes both saved splits
+in source order, preserving original columns, probabilities and identifiers.
+The `maia_*`, `sf_top_*` and `played_*` score fields use the original mover's
+perspective. Values are signed centipawns (`cp`) or signed mate distances
+(`mate`). The CSV also records search depth, nodes, engine version, checksum
+and settings. Missing context and failed rows have an explicit `stockfish_status`
+and empty score cells. The played move and its scores are outcomes and must
+stay out of pre-move predictors.
+
+Pilots write `data/games_with_maia_stockfish_pilot.csv`. Full runs write
+`data/games_with_maia_stockfish.csv`. Each mode replaces only its own CSV
+after assembling the new file. The source `data/games_with_maia_95.csv`
+stays unchanged.
+
+Each run keeps `manifest.json`, `checkpoint.sqlite3`, `progress.log` and
+`report.json` in `results/new results/logs/maia_stockfish/<run-name>/`.
+To resume an interrupted run, set `RESUME_RUN` to the log folder name in
+quotes and run the file again. Keep the data, engine, code and other settings
+unchanged. The script reuses completed batches and retries the interrupted
+batch. Set `RESUME_RUN = None` before starting a new run.
+
 ## Commands
 
 After synchronization:
