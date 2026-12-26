@@ -280,9 +280,12 @@ def test_partial_resume_detects_corrupt_batch_before_unpickling(sidecar_source):
 def test_supervisor_forwards_selection_and_both_node_budgets(tmp_path, monkeypatch):
     from chess_complexity.run_jobs import JobState, execute_job
     (tmp_path / 'config.toml').write_bytes(Path('configs/maia_pilot.toml').read_bytes())
+    # The supervisor checks that the configured CSV exists before invoking the mocked pilot.
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'data' / 'data_higher_ELO.csv').touch()
     calls = []
     monkeypatch.setattr(stockfish, 'pilot', lambda *args, **kwargs: calls.append(kwargs))
-    launch = {'project_root': str(Path.cwd()), 'mode': 'maia-stockfish-pilot',
+    launch = {'project_root': str(tmp_path), 'mode': 'maia-stockfish-pilot',
               'maia_extension': 'maia', 'stockfish_engine': 'engine',
               'stockfish_nodes': 600_000, 'stockfish_stability_nodes': 1_200_000,
               'stockfish_policy_mass': .9, 'stockfish_hash_mb': 256,

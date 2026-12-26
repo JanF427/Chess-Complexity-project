@@ -24,6 +24,7 @@ from threadpoolctl import threadpool_limits
 
 from chess_complexity.checkpoints import METADATA_NAME, fingerprint, load_checkpoint, sha256_file
 from chess_complexity.config import ProjectConfig, validate_config
+from chess_complexity.inference.scoring import model_feature_contract
 from chess_complexity.modeling.training import (
     TrainingContractError,
     _check_predictions,
@@ -117,7 +118,10 @@ def _validate_runs(
     checkpoint_games = set(frame.game_id)
     # Reconstruct the configured outer assignment and verify its saved identity.
     # Only game metadata is needed; the multi-million-row feature matrix stays untouched.
-    outer = assign_splits(frame[["game_id", "source_game_id"]].drop_duplicates(), config)
+    keys = ["game_id", "source_game_id"]
+    if config.source_format == "maia_stockfish":
+        keys.append("source_split")
+    outer = assign_splits(frame[keys].drop_duplicates(), config)
     outer = outer[["game_id", "preassigned_data_split"]].sort_values("game_id")
     outer_identity = fingerprint({"games": outer.to_dict("records")})
     outer_train = set(outer.loc[outer.preassigned_data_split == "train", "game_id"])
@@ -142,13 +146,9 @@ def _validate_runs(
             raise TrainingContractError("Saved target definitions or five-class ordering disagree with configuration.")
         if metadata.get("identities", {}).get("feature_order") != fingerprint({"columns": columns}):
             raise TrainingContractError("Saved model feature-order identity is invalid.")
-        extension = None
-        if metadata.get("identities", {}).get("feature_extension") is not None:
-            from chess_complexity.maia.inference import extension_contract
-
-            extension = extension_contract(metadata, checkpoint_meta.get("predictor_columns"), columns)
-        if extension is None and columns != checkpoint_meta.get("predictor_columns"):
-            raise TrainingContractError("Saved feature order disagrees with the checkpoint predictor manifest.")
+        _, extension, history = model_feature_contract(
+            checkpoint, metadata, checkpoint_meta.get("predictor_columns"), columns,
+        )
         if metadata.get("identities", {}).get("checkpoint") != metadata.get("checkpoint"):
             raise TrainingContractError("Saved checkpoint identities disagree internally.")
         split = _run_split(run, checkpoint_games)
@@ -166,7 +166,7 @@ def _validate_runs(
         run_data.append({
             "path": run, "name": run.name, "metadata": metadata, "regression": regression,
             "raw_classifier": raw_classifier, "calibrated": calibrated,
-            "extension": extension,
+            "extension": extension, "history": history,
         })
     assert expected_columns is not None and expected_classes is not None and expected_split is not None
     return run_data, expected_columns, expected_classes, expected_split
@@ -180,7 +180,10 @@ def _sample_rows(
     if missing:
         raise TrainingContractError("Checkpoint is missing explanation fields: " + ", ".join(missing[:5]))
     validation_games = split.loc[split.preassigned_data_split == "test", "game_id"]
-    candidates = frame.loc[frame.game_id.isin(validation_games), list(dict.fromkeys([
+    eligible = frame.game_id.isin(validation_games)
+    if config.source_format == "maia_stockfish":
+        eligible &= frame["scored_eligible"]
+    candidates = frame.loc[eligible, list(dict.fromkeys([
         "game_id", "ply_number", "raw_cpl", "pre_fen", "MoveUCI", *columns,
     ]))]
     candidates = candidates.sort_values(["game_id", "ply_number"], kind="stable")
@@ -515,6 +518,9 @@ def _analysis_worker(
         run_data, columns, classes, split = _validate_runs(runs, checkpoint, frame, config)
         parent = _read_json(checkpoint / METADATA_NAME)
         sample = _sample_rows(frame, split, parent["predictor_columns"], config, sample_size, sample_seed)
+        history = run_data[0]["history"]
+        if history is not None:
+            sample = history.attach(sample, frame)
         del frame
         extension = run_data[0]["extension"]
         if feature_extension is not None and extension is None:

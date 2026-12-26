@@ -6,24 +6,22 @@ centipawn loss (CPL) and move-error risk.
 Original project code is licensed under **AGPL-3.0-only**; see [LICENSE](LICENSE)
 and [third-party notices](THIRD_PARTY_NOTICES.md). Third-party terms are preserved.
 
-The optional frozen **Maia-3 5M + Elo/time** experiment adds 27 cached features to
-the existing 318-feature checkpoint. It provides `extract-maia-features`,
-`benchmark-maia`, and saved-model inference with explicit history padding.
-See [the experiment guide](docs/maia-experiment.md) for installation, provenance,
-the bounded pilot, resumption, and fixed-parameter comparisons.
+The [default configuration](configs/default.toml) reads
+`data/games_with_maia_stockfish.csv`. It extracts **363 inputs** into one reusable
+checkpoint. The first LightGBM fit uses **318 board features**. To train a second
+model on the same positions, change `[training_features]` and reuse that checkpoint.
 
 The active implementation lives under `src/chess_complexity/`. The previous
 implementation under `legacy model/` is comparison evidence and must not be
 modified as part of active development.
 
-## Current implementation status
+## Current status
 
-The active package includes a reproducible CPU model environment, reusable
-feature checkpoints, and leakage-safe baseline training.
-
-The feature-checkpoint workflow, comparable CPU baseline training, and saved-model
-inference are implemented. Searches score only positions already present in a
-compatible feature checkpoint; raw CSV search remains deferred.
+As of 26 December 2026, Stockfish scoring is complete. A 31-game check covered
+extraction, training, calibration and prediction on 1,272 positions. The full
+30,000-game feature extraction and training are pending review of the feature
+definitions. The completed CSV is the input to extraction. It contains 399
+source columns and does not yet contain the 318 derived board features.
 
 ## Setup
 
@@ -39,6 +37,74 @@ The ignored `.venv` is created automatically. The `cpu` extra adds FLAML,
 SHAP, LightGBM, and CatBoost to the existing scientific stack, including
 pandas, python-chess, scikit-learn, XGBoost, and Optuna. The default project
 configuration remains CPU-only; this setup does not enable GPU execution.
+
+## Extract once and choose model inputs
+
+If you already have the scored CSV, place it at `data/games_with_maia_stockfish.csv`. You can skip
+the Lichess import and Stockfish scoring sections. Extraction uses the saved
+probabilities and evaluations without running either engine or loading Maia weights.
+
+In [configs/default.toml](configs/default.toml), `[features]` controls which
+columns extraction saves. The independent switches in `[training_features]`
+control which columns the regressor and classifier use in each run.
+
+| Input | `[features]` | `[training_features]` | Columns |
+|---|---|---|---:|
+| Current pre-move board | `use_fen` | `use_fen` | 318 |
+| Clock and time control | `use_clock` | `use_clock` | 6 |
+| Stockfish evaluations and gaps | `use_eval_stats` | `use_stockfish` | 12 |
+| Mover and opponent ratings and difference | `use_ratings` | `use_ratings` | 3 |
+| Retained Maia move summaries | `use_maia` | `use_maia` | 18 |
+| Retained Maia probability by loss band | `use_maia_stockfish` | `use_maia_stockfish` | 5 |
+| Omitted Maia probability mass | Either Maia group | Either Maia group | 1 |
+| **All current-position inputs** | | | **363** |
+
+Both Maia groups share one omitted-mass column. With the default board-only
+selection, setting just `[training_features].use_maia = true` gives 337 inputs.
+Leave the extraction settings unchanged between fits.
+
+For board history, set `[training_features].use_history = true`. The trainer
+reads earlier boards from the same game in the checkpoint. The six groups
+in `[history].historical_fen_feature_groups` give 106 values and one availability
+flag per position. Five previous positions add 535 columns, giving 853 with
+the board alone or 898 with every group. Missing positions have a zero flag
+and missing values. See [training examples](docs/training-features.md).
+
+### Check the workflow on 31 games
+
+Run these commands from the project root. The [smoke preset](configs/maia_stockfish_smoke.toml)
+trains with all 363 inputs and history off. Replace the checkpoint placeholder
+with the directory printed by extraction.
+
+```powershell
+$config = "configs/maia_stockfish_smoke.toml"
+uv run --locked --extra cpu --extra dev chess-complexity --config $config validate-config --require-data
+uv run --locked --extra cpu --extra dev chess-complexity --config $config extract-features
+$checkpoint = "results/new results/model_runs/<timestamp>__feature_checkpoint"
+uv run --locked --extra cpu --extra dev chess-complexity --config $config train --checkpoint $checkpoint
+```
+
+### Train on the full export
+
+The full preset preserves the 5,000 original test games. It reserves 2,000
+of the 25,000 source training games for calibration and fits on 23,000.
+The 35 failed scores can supply board history. All feature selections exclude
+them from fitting and evaluation. See the [scored CSV guide](docs/maia-stockfish-checkpoint.md)
+for candidate definitions, target construction and split checks.
+
+After approval, follow [Supervised long runs](#supervised-long-runs) to create
+the full checkpoint. Wait for completion, then use its directory for each fit.
+The smoke checkpoint covers a different sample.
+
+```powershell
+$fullCheckpoint = "results/new results/model_runs/<full-timestamp>__feature_checkpoint"
+uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint $fullCheckpoint
+```
+
+Each fit saves a new directory. Check its `feature_columns.csv` and
+`split_game_ids.csv` before comparing models. The [original move CSV preset](configs/default_original.toml)
+and [separate Maia extension experiment](docs/maia-experiment.md) remain available
+for earlier workflows.
 
 ## Build a move CSV from Lichess games
 
@@ -103,13 +169,18 @@ no training positions.
 
 ## Score an existing Maia CSV with Stockfish
 
+This optional step produces the scored CSV. Skip it when using the completed
+export. A fresh full run replaces the existing output on completion.
+
 [process_maia_stockfish.py](src/chess_complexity/data/process_maia_stockfish.py)
 reads `data/games_with_maia_95.csv` by default. It uses
 the predictions already in that file. No PGN downloads or Maia weights are needed.
 Edit the configuration at the top of the script. Set `ENGINE_PATH` to the
-Stockfish executable and `MAIA_CSV` to the dataset. **The current configuration
-starts a full run** with `PILOT_POSITIONS = None`. To score just the first 100
-training rows with `maia_status=ok`, set `PILOT_POSITIONS = 100` before launch.
+Stockfish executable and `MAIA_CSV` to the dataset. For a fresh run, set
+`RESUME_RUN = None`. A named resume folder must belong to an unfinished run.
+The script rejects a folder with a completed report. `PILOT_POSITIONS = None`
+selects the full dataset. To score just the first 100 training rows with
+`maia_status=ok`, set `PILOT_POSITIONS = 100` before launch.
 The script accepts no command-line arguments. Use **Run Python File** or run it
 from the project root.
 
@@ -135,6 +206,11 @@ For each position, MultiPV 5 determines the Stockfish ranking. The script
 combines these moves with every retained Maia move and the human move,
 then searches each distinct resulting position once with MultiPV 1.
 Both stages use the same fixed depth, set by `DEPTH = 18` in the script.
+Each search has a 120-second watchdog. If Stockfish hangs or exits, the
+worker closes that engine and retries the entire position once using a new
+process at the original depth. A second failure leaves that row's score
+fields blank with `stockfish_status=failed`. Recovery events include the
+game and ply in `progress.log`. Other workers continue processing their rows.
 The CSV records the requested depth in `sf_limit_value` and the achieved depth
 and node count for each candidate when available.
 The separate searches can yield a different score order. The `sf_top_move_N`
@@ -161,16 +237,20 @@ quotes and run the file again. Keep the data, engine, code and other settings
 unchanged. The script reuses completed batches and retries the interrupted
 batch. Set `RESUME_RUN = None` before starting a new run.
 
-## Commands
-
-After synchronization:
+## Other commands
 
 ```powershell
 uv run --locked --extra cpu --extra dev chess-complexity workflow-status
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml validate-config --require-data
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/default.toml init-results
-uv run --locked --extra cpu --extra dev chess-complexity extract-features --sample-games 2 --sampling-mode first
-uv run --locked --extra cpu --extra dev chess-complexity train --checkpoint "results/new results/model_runs/<checkpoint>"
+```
+
+The first example uses a board-only model. The two benchmark examples
+use earlier move CSV presets and require their own matching checkpoints.
+The classification strategy comparison expects exactly 19,955 outer
+training games. The new full preset has 23,000 and cannot use that comparison.
+
+```powershell
 uv run --locked --extra cpu chess-complexity predict-fen --model-run "results/new results/model_runs/<model-run>" --fen "<FEN>"
 uv run --locked --extra cpu chess-complexity search-fens --model-run "results/new results/model_runs/<model-run>" --checkpoint "results/new results/model_runs/<checkpoint>" --split test --top-n 20 --max-games 100
 uv run --locked --extra cpu --extra dev chess-complexity --config configs/smoke_m1_t04a.toml benchmark-baselines --checkpoint "results/new results/model_runs/<checkpoint>" --time-budget-minutes 15
@@ -186,8 +266,12 @@ python -m chess_complexity workflow-status
 
 `predict-fen` scores any valid non-terminal standard-chess position using the
 exact FEN features recorded by a completed model run. A clock-enabled model also
-requires `--clock-seconds` and `--time-control`; engine-feature models are not
-supported for one-position scoring. The command never invents missing inputs.
+requires `--clock-seconds` and `--time-control`. Scored CSV models using
+Stockfish or either Maia group require a matching `--scored-row` CSV. For a
+smoke model, supply one successfully scored row with both Elo values, the
+pre-move clock in seconds and the time control. The row's `Clock` is the
+post-move value. See [prediction inputs](docs/environment/M1-T08.md) for
+ratings, history and a complete command.
 
 `search-fens` scores an explicit, compatible checkpoint and limits the work to
 the selected saved split. It writes timestamped local CSV and provenance files
@@ -199,13 +283,13 @@ the four error-band probabilities, so it does not weight error severity.
 extraction-configuration match:
 
 ```powershell
-chess-complexity extract-features --sample-games 2 --sampling-mode first --reuse-checkpoint "results/new results/model_runs/<checkpoint>"
+chess-complexity --config configs/maia_stockfish_smoke.toml extract-features --reuse-checkpoint "results/new results/model_runs/<checkpoint>"
 ```
 
 `benchmark-baselines` compares fixed dummy, linear, tree, LightGBM, CatBoost,
 and XGBoost CPU baselines using one immutable checkpoint and game split. Its
-reported latency is warmed prediction on precomputed feature rows; end-to-end
-FEN scoring remains part of the later inference milestone.
+reported latency measures warmed prediction on precomputed feature rows.
+Single-FEN scoring also includes the time to construct features.
 
 LightGBM is the provisional default baseline with a multiclass classifier.
 `train --classification-strategy one-vs-rest` is currently supported for
@@ -243,11 +327,15 @@ fresh-interpreter verification. These are generated local artifacts, never sourc
 For an approved long run, use the controller rather than launching independent
 extractors and checkpoint watchers. It snapshots configuration, records the actual
 controller PID and resources, prevents duplicate supervised runs with an OS lock,
-and passes its completed checkpoint directly to the benchmark. On Windows its
-worker tree is terminated if the controller exits.
+and records the completed checkpoint path. On Windows its worker tree is
+terminated if the controller exits.
+
+For the full scored CSV, run **extraction only** so you can select the inputs
+before training. The launcher requires a benchmark budget even in extract mode.
+That budget does not limit extraction time.
 
 ```powershell
-.venv/Scripts/python.exe -m chess_complexity.run_jobs start --config configs/default.toml --extraction-workers 12 --benchmark-minutes 360
+.venv/Scripts/python.exe -m chess_complexity.run_jobs start --config configs/default.toml --mode extract --extraction-workers 8 --benchmark-minutes 360
 ```
 
 The returned directory under `results/new results/logs/run_jobs/` contains
@@ -257,14 +345,17 @@ that its heartbeat and phase counts advance. The printed launcher PID may be
 an idle Windows virtual-environment redirector; use the controller PID in status
 and inspect its process tree before diagnosing or stopping a run.
 
-Progress reports source scanning, selected rows, pre-move validation, completed
-feature rows, hashing, checkpoint writing, and the current benchmark family.
+Check the completed job's `status.json` for `checkpoint` and use that exact
+directory in [the training command](#train-on-the-full-export).
+Progress includes hashing, candidate processing, pre-move validation, completed
+feature rows and checkpoint writing.
 The feature ETA covers only that phase. A heartbeat alone does not prove that
 feature rows are advancing. Extraction uses bounded batches while preserving
 feature values and original row order; worker count is excluded from checkpoint
 compatibility.
 
-Use `--mode extract` for extraction only or `--checkpoint <exact-compatible-path>`
+Omitting `--mode` selects `extract-benchmark`, which proceeds directly to the
+baseline benchmark. In that mode, pass `--checkpoint <exact-compatible-path>`
 to skip extraction and benchmark an existing checkpoint. After launcher changes,
 `--mode probe --benchmark-minutes 1` checks child processes and heartbeat without
 processing data. The project procedure is `.agents/skills/start-run/SKILL.md`.
@@ -311,8 +402,10 @@ partitions. Outputs are inner-validation evidence only.
 
 ## T-07 SHAP explanations
 
-`explain-models` checks that two completed LightGBM runs have the same
-checkpoint, targets, feature order, and saved inner split. It samples 1,000
+`explain-models` accepts one or two compatible inner-validation LightGBM runs.
+The two-run example requires the same checkpoint, targets, feature order and
+saved inner split. Use separate reports for different feature selections that
+meet the inner-validation requirements. The example samples 1,000
 inner-validation move rows with seed 46, retains missing feature values, and
 uses raw, tree-path-dependent TreeSHAP values for log-CPL and each raw class
 score. It writes a timestamped local HTML report, CSV tables, sampled keys,

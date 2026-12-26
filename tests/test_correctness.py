@@ -66,7 +66,7 @@ def prepared_fixture(tmp_path_factory):
     root = tmp_path_factory.mktemp("correctness")
     source = root / "source.csv"
     pd.DataFrame(source_rows()).to_csv(source, index=False)
-    base = load_config()
+    base = load_config("configs/default_original.toml")
     config = replace(base, sample_games=3, sample_games_randomly=False,
                      split=replace(base.split, train_games=1, calibration_games=1, test_games=1),
                      runtime=replace(base.runtime, worker_threads=1),
@@ -275,9 +275,9 @@ def test_suite_preserves_failed_timed_out_and_unstarted_families(prepared_fixtur
     assert pd.read_csv(suite / "baseline_comparison.csv")["status"].tolist() == ["failed", "timed_out", "unstarted"]
 
 
-def test_supplied_extract_checkpoint_must_exist(tmp_path):
+def test_supplied_extract_checkpoint_must_exist(tmp_path, prepared_fixture):
     from chess_complexity.run_jobs import JobState, execute_job
-    config = load_config()
+    _, config, _ = prepared_fixture
     launch = {"project_root": str(config.paths.project_root), "mode": "extract",
               "checkpoint": str(tmp_path / "missing")}
     with patch("chess_complexity.run_jobs.load_config", return_value=config), pytest.raises(

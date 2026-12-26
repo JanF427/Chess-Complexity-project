@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import tomllib
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +55,69 @@ class FeatureConfig:
     eval_top_j: int
     eval_mate_pawns: float
     forced_line_gap_pawns: float
+    use_ratings: bool = False
+    use_maia: bool = False
+    use_maia_stockfish: bool = False
+
+
+@dataclass(frozen=True)
+class TrainingFeatures:
+    """Select existing predictors. Omitted switches inherit what the inputs supply."""
+
+    use_fen: bool | None = None
+    use_maia: bool | None = None
+    use_ratings: bool | None = None
+    use_clock: bool | None = None
+    use_stockfish: bool | None = None
+    use_maia_stockfish: bool | None = None
+    use_history: bool = False
+
+    def __post_init__(self) -> None:
+        for key, value in asdict(self).items():
+            if (value is not None or key == "use_history") and not isinstance(value, bool):
+                raise ConfigError(f"[training_features].{key} must be a boolean.")
+
+
+@dataclass(frozen=True)
+class HistoryConfig:
+    previous_positions: int = 5
+    same_player_only: bool = False
+    use_all_features: bool = False
+    historical_fen_feature_groups: tuple[str, ...] = (
+        "mobility", "checks_king_danger", "direct_threats",
+        "move_safety", "choice_difficulty", "sound_tactics",
+    )
+
+    @classmethod
+    def from_dict(cls, settings: dict[str, Any]) -> HistoryConfig:
+        unknown = settings.keys() - vars(cls()).keys()
+        if unknown:
+            raise ConfigError(f"Unknown [history] settings: {', '.join(sorted(unknown))}.")
+        settings = dict(settings)
+        if "historical_fen_feature_groups" in settings:
+            groups = settings["historical_fen_feature_groups"]
+            if not isinstance(groups, (tuple, list)) or not all(isinstance(g, str) for g in groups):
+                raise ConfigError("history.historical_fen_feature_groups must be a list of names.")
+            settings["historical_fen_feature_groups"] = tuple(groups)
+        return cls(**settings)
+
+    def __post_init__(self) -> None:
+        if type(self.previous_positions) is not int or self.previous_positions < 1:
+            raise ConfigError("history.previous_positions must be a positive integer.")
+        if not isinstance(self.same_player_only, bool) or not isinstance(self.use_all_features, bool):
+            raise ConfigError("history.same_player_only and history.use_all_features must be booleans.")
+        groups = self.historical_fen_feature_groups
+        if not self.use_all_features:
+            if not groups or len(groups) != len(set(groups)):
+                raise ConfigError("history.historical_fen_feature_groups must be nonempty and unique.")
+            unknown = set(groups) - KNOWN_FEN_FEATURE_GROUPS
+            if unknown:
+                raise ConfigError(f"Unknown historical FEN groups: {', '.join(sorted(unknown))}.")
+
+    @property
+    def offsets(self) -> range:
+        step = 2 if self.same_player_only else 1
+        return range(step, self.previous_positions * step + 1, step)
 
 
 @dataclass(frozen=True)
@@ -110,6 +173,9 @@ class ProjectConfig:
     targets: TargetConfig
     model: ModelConfig
     runtime: RuntimeConfig
+    training_features: TrainingFeatures = TrainingFeatures()
+    history: HistoryConfig = HistoryConfig()
+    source_format: str = "moves"
 
 
 def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
@@ -145,6 +211,13 @@ def load_config(
     data = _section(raw, "data")
     split = _section(raw, "split")
     features = _section(raw, "features")
+    for key in ("use_fen", "use_clock", "use_eval_stats", "use_ratings", "use_maia", "use_maia_stockfish"):
+        if key in features and not isinstance(features[key], bool):
+            raise ConfigError(f"[features].{key} must be a boolean.")
+    switches = _section(raw, "training_features") if "training_features" in raw else {}
+    unknown = switches.keys() - asdict(TrainingFeatures()).keys()
+    if unknown:
+        raise ConfigError(f"Unknown [training_features] settings: {', '.join(sorted(unknown))}.")
     targets = _section(raw, "targets")
     model = _section(raw, "model")
     runtime = _section(raw, "runtime")
@@ -183,6 +256,7 @@ def load_config(
         name=str(_required(project, "name", "project")),
         random_seed=int(_required(project, "random_seed", "project")),
         paths=project_paths,
+        source_format=data.get("source_format", "moves"),
         sample_games=int(_required(data, "sample_games", "data")),
         sample_games_randomly=bool(
             _required(data, "sample_games_randomly", "data")
@@ -199,6 +273,8 @@ def load_config(
             resolve_project_path(str(data["maia_context_csv"]), root)
             if data.get("maia_context_csv") is not None else None
         ),
+        training_features=TrainingFeatures(**switches),
+        history=HistoryConfig.from_dict(_section(raw, "history") if "history" in raw else {}),
         split=SplitConfig(
             train_games=int(_required(split, "train_games", "split")),
             calibration_games=int(
@@ -208,6 +284,9 @@ def load_config(
             random_seed=int(_required(split, "random_seed", "split")),
         ),
         features=FeatureConfig(
+            use_ratings=features.get("use_ratings", False),
+            use_maia=features.get("use_maia", False),
+            use_maia_stockfish=features.get("use_maia_stockfish", False),
             use_fen=bool(_required(features, "use_fen", "features")),
             use_clock=bool(_required(features, "use_clock", "features")),
             use_eval_stats=bool(
@@ -275,6 +354,17 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
     """Validate structural invariants without loading a source dataset."""
 
     validate_checkpoint_filename(config.features.checkpoint_filename)
+    if config.source_format not in ("moves", "maia_stockfish"):
+        raise ConfigError("data.source_format must be 'moves' or 'maia_stockfish'.")
+    if config.source_format == "maia_stockfish":
+        if config.features.use_eval_stats and not 2 <= config.features.eval_top_j <= 5:
+            raise ConfigError("The scored CSV supports eval_top_j between 2 and 5.")
+        if config.sample_games != config.split.total_games:
+            raise ConfigError("Scored CSV sample_games must match the configured split total.")
+        if config.training_row_selector_column is not None or config.maia_context_csv is not None:
+            raise ConfigError("Scored CSVs supply their own eligibility and Maia context.")
+    elif config.features.use_maia or config.features.use_maia_stockfish or config.features.use_ratings:
+        raise ConfigError("Direct Maia and rating extraction requires data.source_format = 'maia_stockfish'.")
     if not all(math.isfinite(v) for v in (
         config.targets.regression_cpl_cap_pawns, config.features.eval_mate_pawns,
         config.features.forced_line_gap_pawns, config.model.hist_gradient_boosting_learning_rate,
@@ -292,6 +382,12 @@ def validate_config(config: ProjectConfig, *, require_data: bool = False) -> Non
         raise ConfigError("data.maia_context_csv must stay within the project.")
     if not config.features.fen_feature_groups:
         raise ConfigError("features.fen_feature_groups must not be empty.")
+    if config.training_features.use_history:
+        if not config.features.use_fen:
+            raise ConfigError("History requires a checkpoint extracted with [features].use_fen = true.")
+        missing = set(config.history.historical_fen_feature_groups) - set(config.features.fen_feature_groups)
+        if missing and not config.history.use_all_features:
+            raise ConfigError(f"Historical FEN groups missing from extraction: {', '.join(sorted(missing))}.")
     if len(config.features.fen_feature_groups) != len(set(config.features.fen_feature_groups)):
         raise ConfigError("features.fen_feature_groups must be unique.")
     unknown_groups = sorted(set(config.features.fen_feature_groups) - KNOWN_FEN_FEATURE_GROUPS)

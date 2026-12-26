@@ -1,5 +1,10 @@
 # Frozen Maia-3 5M + Elo/time experiment
 
+This separate experiment generates a full Maia policy from pinned weights
+and stores a feature extension alongside an earlier board checkpoint. For
+`games_with_maia_stockfish.csv`, follow the [scored CSV guide](maia-stockfish-checkpoint.md).
+The default workflow reads the exported probabilities and needs no live adapter.
+
 The first experiment compares the original 318 LightGBM predictors with 345:
 18 Maia policy/risk summaries, three ratings and six pre-move clock predictors.
 Maia is frozen. Complete legal-move probabilities and heuristic per-move risks

@@ -7,7 +7,9 @@ STOCKFISH SETTINGS AND SCORING
     Engine       ENGINE_PATH points to the local Stockfish 18 executable.
                  The manifest records the resolved path and engine identity.
     Search       DEPTH sets one fixed depth of 18 plies (half-moves) for both stages.
-                 There is no node or time limit. Search effort varies by position.
+                 A 120-second watchdog covers each search. If an engine hangs or
+                 exits, discard the attempt, restart that worker and retry the row
+                 once. A second failure leaves scores blank and the row flagged.
     Workers      Up to 32 rows run in parallel. Each worker uses one Stockfish
                  process with 1 thread and a 256 MiB hash table for a whole row.
                  It searches that row's candidates in sequence.
@@ -64,6 +66,7 @@ unavailable values are blank.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import io
@@ -81,6 +84,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
+from threading import Lock
 
 import chess
 import chess.engine
@@ -108,7 +112,7 @@ BATCH_SIZE = 500        # Total rows per checkpoint across all workers.
 
 # To continue an interrupted run, set this to its log folder name in quotes.
 # Keep all other settings unchanged. Set it back to None for a new run.
-RESUME_RUN = None
+RESUME_RUN = "20261222_191047_090958Z__full"
 
 # --- STOCKFISH SETTINGS ---
 # Discovery chooses up to five moves. Its scores are never used as final scores.
@@ -117,6 +121,8 @@ DEPTH = 18  # Plies for both MultiPV 5 discovery and MultiPV 1 candidate scoring
 ENGINE_THREADS = 1
 ENGINE_HASH_MB = 256  # Per worker.
 TOP_MOVES = 5
+SEARCH_TIMEOUT_SECONDS = 120  # Per engine call. Discard timed-out searches.
+ROW_RETRIES = 1
 
 
 @dataclass(frozen=True)
@@ -288,29 +294,55 @@ def analyze_position(engine, row: dict, settings: Settings) -> dict:
 
 
 # --- PARALLEL ANALYSIS ---
-# One long-lived Stockfish process per worker. Only the main thread touches
-# the CSV, the checkpoint database or the progress log.
-def start_engines(stack: ExitStack, executable: Path, settings: Settings):
+# python-chess leaves depth-only searches unbounded by default. Limit the wait
+# in the calling thread, keeping the depth-only UCI command unchanged.
+class ScoringEngine(chess.engine.SimpleEngine):
+    def analyse(self, board, limit, **kwargs):
+        with self._not_shut_down():
+            pending = asyncio.run_coroutine_threadsafe(
+                self.protocol.analyse(board, limit, **kwargs), self.protocol.loop
+            )
+        # On timeout the worker closes the engine. Let python-chess finish the
+        # pending command on disconnect instead of cancelling its result twice.
+        return pending.result(timeout=SEARCH_TIMEOUT_SECONDS)
+
+
+def start_engines(stack: ExitStack, executable: Path, settings: Settings, log=print):
+    def launch(slot):
+        # Close only this slot's process, even if it no longer responds to UCI.
+        slot.close()
+        engine = slot.enter_context(ScoringEngine.popen_uci(str(executable)))
+        engine.configure({"Threads": settings.threads, "Hash": settings.hash_mb})
+        return engine
+
     engines = deque()
     for _ in range(settings.workers):
-        engine = stack.enter_context(chess.engine.SimpleEngine.popen_uci(str(executable)))
-        engine.configure({"Threads": settings.threads, "Hash": settings.hash_mb})
-        engines.append(engine)
+        slot = stack.enter_context(ExitStack())
+        engines.append((slot, launch(slot)))
+    version = engines[0][1].id["name"]
 
     def analyze(row):
-        # There are as many engines as pool threads. An engine is checked out
-        # for the entire position, including all of its candidate searches.
-        engine = engines.popleft()
+        slot, engine = engines.popleft()
         try:
-            return analyze_position(engine, row, settings), None
-        except ValueError as exc:
-            # Keep bad rows identifiable and empty. A dead engine or other
-            # infrastructure error aborts the batch so a resume can retry it.
-            return {"stockfish_status": "failed"}, str(exc)
+            for attempt in range(ROW_RETRIES + 1):
+                try:
+                    return analyze_position(engine, row, settings), None
+                except ValueError as exc:
+                    return {"stockfish_status": "failed"}, str(exc)
+                except (TimeoutError, chess.engine.EngineTerminatedError) as exc:
+                    reason = (f"search timed out after {SEARCH_TIMEOUT_SECONDS}s"
+                              if isinstance(exc, TimeoutError) else str(exc))
+                    action = "retrying row" if attempt < ROW_RETRIES else "retries exhausted"
+                    log(f"{row['GameID']} ply {row['ply_number']} attempt {attempt + 1}: "
+                        f"{reason}, replacing engine, {action}.")
+                    engine = launch(slot)
+                    if engine.id["name"] != version:
+                        raise RuntimeError("Replacement engine version changed.")
+                    if attempt == ROW_RETRIES:
+                        return {"stockfish_status": "failed"}, reason
         finally:
-            engines.append(engine)
+            engines.append((slot, engine))
 
-    version = engines[0].id["name"]
     pool = stack.enter_context(ThreadPoolExecutor(max_workers=settings.workers))
     return version, pool, analyze
 
@@ -458,11 +490,13 @@ def run(source: Path, executable: Path, settings: Settings, root: Path,
             logs.mkdir()
         output.parent.mkdir(parents=True, exist_ok=True)
         progress = stack.enter_context((logs / "progress.log").open("a", encoding="utf-8"))
+        log_lock = Lock()
 
         def log(message):
-            tqdm.write(message)
-            sys.stdout.flush()
-            print(datetime.now(UTC).isoformat(), message, file=progress, flush=True)
+            with log_lock:
+                tqdm.write(message)
+                sys.stdout.flush()
+                print(datetime.now(UTC).isoformat(), message, file=progress, flush=True)
 
         log(f"Run {name} | {mode} | CSV {output} | logs {logs}")
         started = time.monotonic()
@@ -495,7 +529,8 @@ def run(source: Path, executable: Path, settings: Settings, root: Path,
                     raise ValueError("Settings, code, engine or CSV differ from the checkpoint.")
 
             machine = resources(output.parent)
-            version, pool, analyze = start_engines(stack, executable, settings)
+            log(f"Search watchdog {SEARCH_TIMEOUT_SECONDS}s, {ROW_RETRIES} retry per row.")
+            version, pool, analyze = start_engines(stack, executable, settings, log)
             metadata = {
                 "sf_engine_version": version,
                 "sf_engine_sha256": identity["engine_sha256"],
@@ -512,6 +547,8 @@ def run(source: Path, executable: Path, settings: Settings, root: Path,
                     "engine": str(executable),
                     "metadata": metadata,
                     "resources": machine,
+                    "recovery": {"search_timeout_seconds": SEARCH_TIMEOUT_SECONDS,
+                                 "row_retries": ROW_RETRIES},
                     "procedure": (
                         f"Fixed depth {settings.depth} plies for both stages. "
                         f"MultiPV {TOP_MOVES} discovery from pre_fen. "

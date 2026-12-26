@@ -1,5 +1,12 @@
 # Maia-weighted Stockfish quality probabilities
 
+This guide covers a separate experiment using a cached full Maia policy
+and a fixed Stockfish node budget. For `games_with_maia_stockfish.csv`, use
+the [default scored CSV workflow](maia-stockfish-checkpoint.md). That export
+uses depth-18 searches. Its band features keep the original probabilities
+and record omitted mass separately. The 30-second clock filter below applies
+only to the experiment on this page.
+
 `extract-maia-stockfish-features` creates a sealed sidecar from a completed Maia
 extension. By default it evaluates the smallest set of moves covering **95% of
 Maia's cached legal-move probability**, using **500,000 nodes per candidate**.

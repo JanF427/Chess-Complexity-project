@@ -3,7 +3,8 @@
 import csv
 import io
 import json
-from contextlib import nullcontext
+import sys
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -64,6 +65,68 @@ class FakeEngine:
             "score": chess.engine.PovScore(chess.engine.Cp(42), board.turn),
             "nodes": 456, "depth": 11,
         }]
+
+
+def test_stalled_uci_process_is_closed_and_row_retried(monkeypatch):
+    # Launch a real pipe-based engine that ignores "go" and "stop".
+    stalled = """
+import sys, time
+for command in sys.stdin:
+    if command.startswith("uci") and command.strip() == "uci":
+        print("id name Stockfish fixture")
+        for option in ("Threads", "Hash", "MultiPV"):
+            print(f"option name {option} type spin default 1 min 1 max 1024")
+        print("uciok", flush=True)
+    elif command.startswith("isready"):
+        print("readyok", flush=True)
+    elif command.startswith("go"):
+        time.sleep(5)
+        break
+"""
+    engines = []
+    replacement = FakeEngine()
+    open_uci = sf.ScoringEngine.popen_uci
+
+    def launch(_):
+        if engines:
+            return nullcontext(replacement)
+        engine = open_uci([sys.executable, "-u", "-c", stalled])
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(sf.ScoringEngine, "popen_uci", launch)
+    monkeypatch.setattr(sf, "SEARCH_TIMEOUT_SECONDS", 0.3)
+    messages = []
+    with ExitStack() as stack:
+        _, pool, analyze = sf.start_engines(stack, Path("fake"), sf.Settings(workers=1),
+                                            messages.append)
+        row, _ = example()
+        result, error = pool.submit(analyze, row).result(timeout=10)
+        assert engines[0].returncode.result(timeout=3) is not None
+    assert error is None and result["stockfish_status"] == "ok"
+    assert "timed out" in messages[0] and "retrying row" in messages[0]
+    assert [call[1] for call in replacement.calls] == [5] + [1] * 9
+
+
+def test_repeated_worker_failure_flags_one_row_then_continues(monkeypatch):
+    class BrokenEngine(FakeEngine):
+        def analyse(self, board, limit, *, multipv, game):
+            if multipv == 1:
+                raise chess.engine.EngineTerminatedError("engine exited")
+            return super().analyse(board, limit, multipv=multipv, game=game)
+
+    workers = iter([BrokenEngine(), BrokenEngine(), FakeEngine()])
+    monkeypatch.setattr(sf.ScoringEngine, "popen_uci", lambda _: nullcontext(next(workers)))
+    messages = []
+    with ExitStack() as stack:
+        _, pool, analyze = sf.start_engines(stack, Path("fake"), sf.Settings(workers=1),
+                                            messages.append)
+        row, _ = example()
+        result, error = pool.submit(analyze, row).result()
+        assert result == {"stockfish_status": "failed"} and error == "engine exited"
+        assert "retries exhausted" in messages[-1]
+        result, error = pool.submit(analyze, row).result()
+        assert result["stockfish_status"] == "ok" and error is None
 
 
 @pytest.fixture

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from chess_complexity.checkpoints import fingerprint, sha256_file
+from chess_complexity.config import TrainingFeatures
 from chess_complexity.maia.extension import (
     extract,
     extract_standalone,
@@ -102,6 +103,8 @@ def reference_fit_parameters(saved):
 
 def benchmark(checkpoint, config, extension, output, *, progress=lambda event: None,
               bootstrap_repeats=500):
+    if config.training_features != TrainingFeatures():
+        raise ValueError("benchmark-maia uses fixed feature groups. Use train for [training_features].")
     identity = read_json(extension / "identity.json")
     baseline = Path(identity["baseline_run"])
     frame, split, saved, parent = prepare_reference(
@@ -130,6 +133,8 @@ def benchmark(checkpoint, config, extension, output, *, progress=lambda event: N
                                   ("candidate", augmented, parent["predictor_columns"] + EXTENSION_COLUMNS)):
         identities = {**saved["identities"], "split": split_digest(split),
                       "feature_order": fingerprint({"columns": columns}), "maia_experiment": experiment}
+        # Both arms have a fixed full schema, independent of the reference run's switches.
+        identities.pop("training_features", None)
         if name == "candidate":
             identities["feature_extension"] = extension_record
         prepared = PreparedTraining(_target_frame(table, config).merge(
