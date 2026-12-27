@@ -180,6 +180,9 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
     if config.runtime.device != "cpu":
         raise ValueError("This launcher supports CPU runs only.")
     state.update({"status": "running", "resources": resources(config.paths.project_root)})
+    if launch["mode"] in {"complexity32", "complexity32-smoke"}:
+        from chess_complexity.modeling.complexity32 import run_suite
+        return run_suite(directory, launch, config, state.update)
     if launch["mode"] == "probe":
         state.update({"phase": "launch_probe"})
         with multiprocessing.get_context("spawn").Pool(2) as pool:
@@ -357,7 +360,11 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
           stockfish_engine: Path | None = None, stockfish_nodes: int = 500_000,
           stockfish_stability_nodes: int = 1_000_000, stockfish_policy_mass: float = 0.95,
           stockfish_hash_mb: int = 256, pilot_positions: int = 50,
-          project_root: Path | None = None) -> Path:
+          history_extension: Path | None = None, project_root: Path | None = None) -> Path:
+    if mode in {"complexity32", "complexity32-smoke"} and not all(
+        p and p.is_dir() for p in (history_extension, feature_extension, reference_run)
+    ):
+        raise ValueError("Provide both extensions and the frozen stepwise reference.")
     _validate_strategy_inputs(mode, checkpoint, outer_split_file, inner_split_file, tuning_folds_file)
     root = (project_root or find_project_root()).resolve()
     config = load_config(config_file, project_root=root)
@@ -396,6 +403,8 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
     jobs = config.paths.logs_dir / "run_jobs"
     jobs.mkdir(parents=True, exist_ok=True)
     lock_file = root / "results" / "new results" / "logs" / "supervised_run.lock"
+    if mode in {"complexity32", "complexity32-smoke"}:
+        lock_file = config.paths.logs_dir / "complexity32.lock"
     with run_lock(lock_file):
         pass  # Fail before launching if another supervised job owns the workspace.
     directory = jobs / (datetime.now(UTC).strftime("%Y%m%d_%H%M%SZ") + "_" + uuid.uuid4().hex[:8])
@@ -409,6 +418,7 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
         "outer_split_file": str(outer_split_file.resolve()) if outer_split_file else None,
         "inner_split_file": str(inner_split_file.resolve()) if inner_split_file else None,
         "tuning_folds_file": str(tuning_folds_file.resolve()) if tuning_folds_file else None,
+        "history_extension": str(history_extension.resolve()) if history_extension else None,
         "baseline_run": str(baseline_run.resolve()) if baseline_run else None,
         "reference_run": str(reference_run.resolve()) if reference_run else None,
         "maia_weights": str(maia_weights.resolve()) if maia_weights else None,
@@ -453,13 +463,14 @@ def main() -> int:
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
     launch_parser.add_argument(
-        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-train", "maia-stockfish-pilot"),
+        "--mode", choices=("complexity32", "complexity32-smoke", "probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-train", "maia-stockfish-pilot"),
         default="extract-benchmark",
     )
     launch_parser.add_argument("--checkpoint", type=Path)
     launch_parser.add_argument("--outer-split-game-ids", type=Path)
     launch_parser.add_argument("--inner-split-game-ids", type=Path)
     launch_parser.add_argument("--tuning-fold-game-ids", type=Path)
+    launch_parser.add_argument("--history-extension", type=Path)
     launch_parser.add_argument("--baseline-run", type=Path)
     launch_parser.add_argument("--reference-run", type=Path)
     launch_parser.add_argument("--maia-weights", type=Path)
@@ -479,7 +490,7 @@ def main() -> int:
     start(args.config, workers=args.extraction_workers, minutes=args.benchmark_minutes,
           mode=args.mode, checkpoint=args.checkpoint, outer_split_file=args.outer_split_game_ids,
           inner_split_file=args.inner_split_game_ids, tuning_folds_file=args.tuning_fold_game_ids,
-          baseline_run=args.baseline_run, maia_weights=args.maia_weights,
+          baseline_run=args.baseline_run, history_extension=args.history_extension, maia_weights=args.maia_weights,
           reference_run=args.reference_run,
           feature_extension=args.feature_extension, maia_extension=args.maia_extension,
           stockfish_engine=args.stockfish_engine, stockfish_nodes=args.stockfish_nodes,
