@@ -180,6 +180,9 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
     if config.runtime.device != "cpu":
         raise ValueError("This launcher supports CPU runs only.")
     state.update({"status": "running", "resources": resources(config.paths.project_root)})
+    if launch["mode"] in {"board76", "board76-smoke"}:
+        from chess_complexity.modeling.distill76 import run as extract_board76
+        return extract_board76(directory, launch, config, state.update)
     if launch["mode"] == "probe":
         state.update({"phase": "launch_probe"})
         with multiprocessing.get_context("spawn").Pool(2) as pool:
@@ -364,6 +367,10 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
     validate_config(config, require_data=True)
     if workers < 1 or not math.isfinite(minutes) or minutes <= 0:
         raise ValueError("Workers and finite benchmark minutes must be positive.")
+    if mode in {"board76", "board76-smoke"} and not all(
+        p and p.is_dir() for p in (checkpoint, feature_extension, reference_run)
+    ):
+        raise ValueError("Board76 requires a checkpoint, corrected extension and reference run.")
     if mode == "maia-pilot" and (minutes > 30 or baseline_run is None or maia_weights is None
                                 or not baseline_run.is_dir() or not maia_weights.is_file()):
         raise ValueError("Maia pilot requires a reference run, local weights, and at most 30 minutes.")
@@ -453,7 +460,7 @@ def main() -> int:
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
     launch_parser.add_argument(
-        "--mode", choices=("probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-train", "maia-stockfish-pilot"),
+        "--mode", choices=("board76", "board76-smoke", "probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-train", "maia-stockfish-pilot"),
         default="extract-benchmark",
     )
     launch_parser.add_argument("--checkpoint", type=Path)
