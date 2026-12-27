@@ -21,3 +21,16 @@ RQ6 concerns time pressure within the high-rated population. Ratings are covaria
 Each run saves validation predictions in validation_keys.csv order, with the extra full_history_validation_indices.npy restriction for H08 and H16. Predictions are raw multiclass probabilities and capped losses in pawns. Score log loss, multiclass Brier, macro F1, average precision, 10-bin expected calibration error, MAE and RMSE on validation only. The training audit lists missingness, observed ranges and exact duplicates. The correlation screen uses at most 20,000 training rows and an absolute correlation threshold of 0.995.
 
 Paired intervals use 1,000 game-level bootstrap draws with replacement, preserving all positions in each sampled validation game. Deltas are candidate minus baseline. Negative loss deltas and positive AP deltas favor the candidate. The intervals describe variation across games for these fitted models. They do not account for model selection, training-seed variability or multiple comparisons. Smoke mode uses ten draws only to exercise the code.
+
+## Direct Maia and Stockfish additions
+
+Use the same command with mode direct4-smoke and add --baseline-run $complexity32 pointing to the completed full complexity32 run. Use direct4 for the full comparison. Keep --reference-run pointed at the 13-model run. The full comparison reuses E31 and M09 predictions on matching validation keys.
+
+| Model | Features added to E31 | Total |
+| --- | --- | --- |
+| E33 | B and D, direct Maia summaries | 483 |
+| E34 | E, Stockfish evaluations over the combined candidate set | 471 |
+| E35 | B, D and E together | 495 |
+| E36 | H, Maia-weighted Stockfish losses | 469 |
+
+E34 can reflect Maia through candidate selection. E36 replaces the other direct additions with H. M09 has a different feature set and serves as a separate benchmark.

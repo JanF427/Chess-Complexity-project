@@ -23,6 +23,9 @@ PLAN = (
 )
 COUNTS = (318,330,328,330,326,328,326,378,60,388,390,386,388,386,386,434,56,
           386,386,394,442,442,450,16,381,384,387,437,440,443,459,9)
+DIRECT = {f"E{i}": ALL+"C1C2"+extra for i, extra in enumerate(("BD","E","BDE","H"), 33)}
+DIRECT_PAIRS = ("E31 E33", "E31 E34", "E31 E35", "E31 E36",
+                "E33 E35", "E34 E35", "E35 E36", "E36 M09")
 CLASSES = ["accurate", "inaccuracy", "mistake", "blunder", "severe_blunder"]
 KEY = ["GameID", "ply_number"]
 
@@ -82,6 +85,10 @@ def prepare(directory, launch, config, update, smoke):
     require(roster.index.is_unique and roster.value_counts().to_dict() ==
             dict(train=20000, validation=2500, calibration=2500, test=5000), "Invalid roster")
     restricted = dict(A=groups["A"], C1=groups["C"][:3], C2=groups["C"][3:])
+    direct = launch["mode"].startswith("direct4")
+    if direct:
+        restricted.update({k: groups[k] for k in "BDEH"})
+    width = 505 if direct else 459
     base_indices = [5+columns.index(c) for c in sum(restricted.values(), [])]
     targets = pd.read_csv(side/"targets.csv", usecols=KEY+["preassigned_data_split",
                           "cpl_recalculated", "class_recalculated", "regression_cpl_capped"])
@@ -99,7 +106,7 @@ def prepare(directory, launch, config, update, smoke):
         indices.append(ids[:8000] if smoke else ids)
     active = np.concatenate(indices)
     selected[active] = np.arange(len(active))
-    matrix = np.empty((len(active), 459), dtype=np.float32)
+    matrix = np.empty((len(active), width), dtype=np.float32)
     seen = np.zeros(len(keys), bool)
     removed = np.zeros(len(excluded), bool)
     batches = [s.split() for s in log.read_text().splitlines() if not s.startswith("starting")]
@@ -120,13 +127,13 @@ def prepare(directory, launch, config, update, smoke):
         removed[gone] = True
         seen[valid] = True
         dest = selected[valid]
-        matrix[dest[dest >= 0], :327] = frame.iloc[np.flatnonzero(loc >= 0)[dest >= 0], base_indices].to_numpy(
+        matrix[dest[dest >= 0], :len(base_indices)] = frame.iloc[np.flatnonzero(loc >= 0)[dest >= 0], base_indices].to_numpy(
             dtype=np.float32)
         if i % 100 == 0:
             update(dict(phase="joining", batches=i+1, total=len(batches)))
-    require(seen.all() and removed.all() and not np.isinf(matrix[:, :327]).any(), "Incomplete join")
+    require(seen.all() and removed.all() and not np.isinf(matrix[:, :len(base_indices)]).any(), "Incomplete join")
     update(dict(phase="extension_checks"))
-    offset = 327
+    offset = len(base_indices)
     seals = {}
     for folder, filename, manifest_name, letters in (
         (board, "board76", "manifest.json", "LMNOPQRS"),
@@ -158,7 +165,7 @@ def prepare(directory, launch, config, update, smoke):
         del data
     groups = restricted
     columns = sum(groups.values(), [])
-    require(offset == len(set(columns)) == 459 and not np.isinf(matrix).any(), "Extension drift")
+    require(offset == len(set(columns)) == width and not np.isinf(matrix).any(), "Extension drift")
     require([len(feature_names(groups, code)) for code in PLAN] == list(COUNTS), "Invalid plan")
     audit(matrix[:len(indices[0])], columns, directory, smoke)
     original_keys = pd.read_csv(reference/"validation_keys.csv")
@@ -175,7 +182,26 @@ def prepare(directory, launch, config, update, smoke):
             require(np.isclose(old[metric], value), f"M09 metric mismatch: {metric}")
         np.savez(directory/"reference_predictions.npz", probabilities=p[:len(indices[1])],
                  cpl=estimate[:len(indices[1])])
-    info = dict(extensions=seals, inputs=meta, columns=columns, groups=groups, plan=PLAN, classes=CLASSES,
+    if direct:
+        baseline = Path(launch["baseline_run"])
+        previous_info = read(baseline/"integration.json")
+        require(not previous_info["smoke"] and previous_info["extensions"] == seals
+                and previous_info["inputs"] == meta and previous_info["split_sha256"] == prior["split_sha256"]
+                and read(baseline/"parameters.json") == read(reference/"parameters.json")
+                and read(baseline/"E31"/"features.json") == feature_names(groups, ALL+"C1C2")
+                and original_keys.equals(pd.read_csv(baseline/"validation_keys.csv")),
+                "E31 baseline drift")
+        require([len(feature_names(groups, code)) for code in DIRECT.values()] ==
+                [483,471,495,469], "Unexpected direct feature counts")
+        with np.load(baseline/"E31"/"validation.npz") as saved:
+            p, estimate = saved["probabilities"], saved["cpl"]
+            old = pd.read_csv(baseline/"validation.csv").set_index("model").loc["E31"]
+            for metric, value in metrics(classes[idx], p, np.expm1(regression[idx]), estimate).items():
+                require(np.isclose(old[metric], value), f"E31 metric mismatch: {metric}")
+            (directory/"E31").mkdir()
+            np.savez(directory/"E31"/"validation.npz", probabilities=p[:len(indices[1])],
+                     cpl=estimate[:len(indices[1])])
+    info = dict(extensions=seals, inputs=meta, columns=columns, groups=groups, plan=DIRECT if direct else PLAN, classes=CLASSES,
                 smoke=smoke, rows=split.value_counts().to_dict(), used=list(map(len, indices)),
                 lightgbm=lgb.__version__, seed=config.split.random_seed,
                 manifest_sha256=sha256_file(base/"feature_group_manifest.json"),
@@ -243,7 +269,8 @@ def metrics(y, p, actual, prediction):
 
 
 def run_suite(directory, launch, config, update):
-    smoke = launch["mode"] == "complexity32-smoke"
+    smoke = launch["mode"].endswith("-smoke")
+    direct = launch["mode"].startswith("direct4")
     deadline = time.monotonic()+launch["benchmark_minutes"]*60
     update(dict(phase="checking_inputs", checkpoint=launch["checkpoint"]))
     reference = Path(launch["reference_run"])
@@ -258,9 +285,10 @@ def run_suite(directory, launch, config, update):
     results = []
     full = np.flatnonzero(depth == 7)
     np.save(directory/"full_history_validation_indices.npy", full[full >= n]-n)
-    for index, code in enumerate((*PLAN, BOARD, DYNAMIC), 1):
-        sensitivity = index > len(PLAN)
-        name = f"E{index:02}" if not sensitivity else ("H08" if index == 33 else "H16")
+    suite = DIRECT if direct else {**{f"E{i:02}": code for i, code in enumerate(PLAN, 1)},
+                                   "H08": BOARD, "H16": DYNAMIC}
+    for index, (name, code) in enumerate(suite.items(), 1):
+        sensitivity = name.startswith("H")
         folder = directory/name
         folder.mkdir()
         # Keep the frozen extraction order even when groups were introduced out of order.
@@ -299,10 +327,10 @@ def run_suite(directory, launch, config, update):
                             train_rows=cut, validation_rows=len(p),
                             **metrics(y_fit[cut:], p, np.expm1(z_fit[cut:]), estimate)))
         pd.DataFrame(results).to_csv(directory/"validation.csv", index=False)
-        update(dict(phase="validated", model=name, completed=index, total=len(PLAN)+2))
+        update(dict(phase="validated", model=name, completed=index, total=len(suite)))
         del data
     update(dict(phase="paired_game_bootstrap"))
-    bootstrap(directory, y[n:], np.expm1(z[n:]), depth[n:], 10 if smoke else 1000)
+    bootstrap(directory, y[n:], np.expm1(z[n:]), depth[n:], 10 if smoke else 1000, direct)
     update(dict(phase="suite_complete", comparison=str(directory/"validation.csv")))
     return True
 
@@ -323,10 +351,10 @@ def paired_ap(truth, score, groups, frequencies):
     return np.asarray(result)
 
 
-def bootstrap(directory, y, actual, depth, repetitions=1000):
+def bootstrap(directory, y, actual, depth, repetitions=1000, direct=False):
     """Paired game resampling, preserving all positions for each sampled game."""
     keys = pd.read_csv(directory/"validation_keys.csv")
-    pairs = ("E01 E08", "E08 E16", "E08 E20", "E16 E23", "E20 E23",
+    pairs = DIRECT_PAIRS if direct else ("E01 E08", "E08 E16", "E08 E20", "E16 E23", "E20 E23",
              "E16 E30", "E23 E31", "E31 M09", "E01 E09", "H08 H16")
     rows = []
     cache = {}

@@ -180,7 +180,7 @@ def execute_job(directory: Path, launch: dict[str, Any], state: JobState) -> boo
     if config.runtime.device != "cpu":
         raise ValueError("This launcher supports CPU runs only.")
     state.update({"status": "running", "resources": resources(config.paths.project_root)})
-    if launch["mode"] in {"complexity32", "complexity32-smoke"}:
+    if launch["mode"] in {"complexity32", "complexity32-smoke", "direct4", "direct4-smoke"}:
         from chess_complexity.modeling.complexity32 import run_suite
         return run_suite(directory, launch, config, state.update)
     if launch["mode"] == "probe":
@@ -361,7 +361,9 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
           stockfish_stability_nodes: int = 1_000_000, stockfish_policy_mass: float = 0.95,
           stockfish_hash_mb: int = 256, pilot_positions: int = 50,
           history_extension: Path | None = None, project_root: Path | None = None) -> Path:
-    if mode in {"complexity32", "complexity32-smoke"} and not all(
+    if mode.startswith("direct4") and not (baseline_run and baseline_run.is_dir()):
+        raise ValueError("Provide the completed E31 suite as baseline.")
+    if mode in {"complexity32", "complexity32-smoke", "direct4", "direct4-smoke"} and not all(
         p and p.is_dir() for p in (history_extension, feature_extension, reference_run)
     ):
         raise ValueError("Provide both extensions and the frozen stepwise reference.")
@@ -403,7 +405,7 @@ def start(config_file: Path, *, workers: int, minutes: float, mode: str,
     jobs = config.paths.logs_dir / "run_jobs"
     jobs.mkdir(parents=True, exist_ok=True)
     lock_file = root / "results" / "new results" / "logs" / "supervised_run.lock"
-    if mode in {"complexity32", "complexity32-smoke"}:
+    if mode in {"complexity32", "complexity32-smoke", "direct4", "direct4-smoke"}:
         lock_file = config.paths.logs_dir / "complexity32.lock"
     with run_lock(lock_file):
         pass  # Fail before launching if another supervised job owns the workspace.
@@ -463,7 +465,7 @@ def main() -> int:
     launch_parser.add_argument("--extraction-workers", type=int, default=8)
     launch_parser.add_argument("--benchmark-minutes", type=float, required=True)
     launch_parser.add_argument(
-        "--mode", choices=("complexity32", "complexity32-smoke", "probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-train", "maia-stockfish-pilot"),
+        "--mode", choices=("direct4", "direct4-smoke", "complexity32", "complexity32-smoke", "probe", "extract", "extract-benchmark", "classification-strategy-benchmark", "automl", "tuning-method-benchmark", "maia-pilot", "maia-full", "maia-benchmark", "maia-extract", "maia-train", "maia-stockfish-pilot"),
         default="extract-benchmark",
     )
     launch_parser.add_argument("--checkpoint", type=Path)

@@ -55,3 +55,16 @@ def test_weighted_ties():
     weights = np.array([2,2,1,1])
     ap = paired_ap(y, score, np.array([0,0,1,1]), np.array([[2,1]]))
     assert ap[0] == pytest.approx(average_precision_score(y, score, sample_weight=weights))
+
+
+def test_direct_comparisons():
+    from chess_complexity.modeling.complexity32 import DIRECT, DIRECT_PAIRS
+    sizes = dict(A=318, C1=3, C2=6, B=18, D=6, E=12, H=10, L=12, M=10, N=12, O=8, P=10,
+                 Q=8, R=8, S=8, T=10, U=12, V=8, W=10, X=8, Y=8)
+    groups = {k: [f"{k}_{i}" for i in range(v)] for k, v in sizes.items()}
+    baseline = set(feature_names(groups, PLAN[30]))
+    assert len(baseline) == 459
+    assert list(DIRECT) == ["E33", "E34", "E35", "E36"]
+    for code, extra in zip(DIRECT.values(), ("BD","E","BDE","H"), strict=True):
+        assert set(feature_names(groups, code)) == baseline | set(feature_names(groups, extra))
+    assert all(f"E31 {model}" in DIRECT_PAIRS for model in DIRECT)
