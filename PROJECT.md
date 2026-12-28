@@ -12,19 +12,31 @@ The primary users are the project researcher and technical collaborators who nee
 
 ## 3. Current State and Desired Outcome
 
-The repository contains two move-level CSV datasets. The datasets are approximately 3.8 GB (`data.csv`) and 4.3 GB (`data_higher_ELO.csv`).
+The default workflow uses the local `data/games_with_maia_stockfish.csv` export.
+It preserves the Maia predictions and game assignments from
+`data/games_with_maia_95.csv` and adds independent Stockfish evaluations.
+These datasets and generated artifacts stay outside Git. Earlier experiments
+used move CSVs such as `data_higher_ELO.csv`.
 
 The previous Python implementation is retained under `legacy model/` as read-only comparison evidence. New active code should be created outside that folder when requested and published to the private GitHub repository identified in `AGENTS.md`.
 
-The remaining need is a new ML codebase to evaluate error probability and size in specific chess positions.
+The [active workflow](docs/maia-stockfish-checkpoint.md) extracts 363 available
+inputs into one checkpoint. The default LightGBM models use 318 current-board
+features. Researchers can compare other groups and earlier boards on the
+same positions by changing training settings and reusing that checkpoint.
 
 ## 4. Expected Inputs
 
-- A move-level CSV containing game identifiers, time control, player ratings, move metadata, post-move FEN, Stockfish evaluations, CPL, clock data, search time, and available `Eval_Var*` or `Eval_Depth*` columns.
+- The scored CSV includes `pre_fen`, the retained Maia moves and probabilities,
+  Stockfish scores, player and clock information, original CPL and source splits.
+  The earlier move CSV workflow reconstructs pre-move boards from consecutive
+  post-move FENs and can read `Eval_Var*` and `Eval_Depth*` columns.
 - A research request or hypothesis, such as a feature ablation, population filter, model comparison, high-risk-position search, or single-FEN probability estimate.
 - Experiment settings, feature switches, CPL thresholds, random seeds, game counts, and resource limits.
 - When scoring an existing model: its saved model files, ordered feature list, split identifiers, and `training_config.json`.
-- For single-position scoring: a valid FEN and, when known, the side-to-move clock value.
+- For single-position scoring, supply the pre-move FEN and the
+  [inputs required by the saved model](docs/environment/M1-T08.md), including
+  a matching scored row when the model uses exported candidate features.
 
 ## 5. Expected Outputs
 
@@ -36,9 +48,14 @@ The remaining need is a new ML codebase to evaluate error probability and size i
 ## 6. Scope
 
 - Validate and process the existing Lichess/Stockfish move data without loading the full multi-gigabyte datasets unnecessarily. Optimize the code for run time.
-- Derive pre-move FEN, clock, evaluation, and engineered positional features once for each compatible data population and extraction configuration; validate and save them as a reusable feature checkpoint, then load that checkpoint for later compatible experiments instead of repeating feature extraction.
+- Extract the enabled pre-move features once per compatible dataset and
+  extraction configuration. Validate and save the checkpoint, then reuse it
+  for later fits. Build optional board history at training time.
 - Build capped log-CPL regression targets and the five existing exclusive CPL classification targets.
-- Create game-disjoint train, calibration, and test splits; tune, train, calibrate, and evaluate XGBoost models.
+- Keep games disjoint across training, calibration and test. For the full
+  scored export, reserve 2,000 of the 25,000 source training games for
+  calibration and retain the original 5,000 test games. Train, calibrate and
+  evaluate the configured models, including LightGBM and XGBoost.
 - Reuse saved configurations and ordered feature columns for compatible inference.
 - Search datasets for high-risk FENs, score individual FENs, compare runs, inspect errors, and report reproducible evidence.
 - Maintain relevant tests, path portability, run metadata, and project documentation.
@@ -60,7 +77,7 @@ Agent workflow: validate the data and approved population -> preprocess and engi
 
 ### Required
 
-- Use the existing Python data and modeling stack, including pandas, python-chess, scikit-learn, XGBoost, Optuna, NumPy, joblib, and Matplotlib where applicable.
+- Use the existing Python data and modeling stack, including pandas, python-chess, scikit-learn, LightGBM, XGBoost, Optuna, NumPy, joblib, and Matplotlib where applicable.
 - Keep games wholly within one split and evaluate final results only on the held-out test games.
 - Preserve the existing CPL-band definitions and training configuration unless a human approves a scientific change.
 - Match inference features to the saved training configuration and exact feature-column order.
@@ -76,7 +93,7 @@ Agent workflow: validate the data and approved population -> preprocess and engi
 
 ### Additional Constraints
 
-- Feature extraction, Stockfish analysis, hyperparameter tuning, and multi-gigabyte CSV scans can require substantial CPU, memory, storage, and time. Stockfish ingestion also requires a valid local engine path and network access to the approved source.
+- Feature extraction, Stockfish analysis, hyperparameter tuning, and multi-gigabyte CSV scans can require substantial CPU, memory, storage, and time. Generating new scores requires a local Stockfish engine. Downloading source games requires network access. Extraction from a completed scored CSV needs neither.
 - Automated tests cover active extraction, configuration, split contracts, all eight baseline families, fresh-process model reload, and supervised worker failures. Passing tests do not establish scientific acceptance or exhaustive chess-feature correctness.
 - Dataset licensing, privacy review, compute budget, and formal model-acceptance criteria are **Unknown**.
 

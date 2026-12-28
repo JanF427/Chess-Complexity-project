@@ -23,7 +23,7 @@ from chess_complexity.reporting.shap import (
 
 
 def _config():
-    base = load_config()
+    base = load_config("configs/default_original.toml")
     return replace(base, split=replace(base.split, train_games=3, calibration_games=1, test_games=1))
 
 

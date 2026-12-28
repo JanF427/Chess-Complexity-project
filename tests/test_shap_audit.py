@@ -28,7 +28,7 @@ def _seal(run):
 
 @pytest.fixture
 def saved_runs(tmp_path):
-    config = load_config()
+    config = load_config("configs/default_original.toml")
     config = replace(config, sample_games=5, paths=replace(config.paths, project_root=tmp_path,
                      results_dir=tmp_path / "results", model_runs_dir=tmp_path / "results" / "models",
                      fen_search_dir=tmp_path / "results" / "fens", logs_dir=tmp_path / "results" / "logs"),

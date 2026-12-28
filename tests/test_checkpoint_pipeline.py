@@ -74,7 +74,7 @@ class FeatureContractTests(unittest.TestCase):
 class CheckpointTests(unittest.TestCase):
     def test_checkpoint_is_immutable_and_reloads_exactly(self):
         root = find_project_root(Path(__file__))
-        base = load_config(project_root=root)
+        base = load_config("configs/default_original.toml", project_root=root)
         with TemporaryDirectory() as temp:
             temp_root = Path(temp)
             source = temp_root / "source.csv"

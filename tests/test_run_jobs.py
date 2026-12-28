@@ -172,7 +172,7 @@ def test_benchmark_uses_persisted_split_and_reports_completion(tmp_path):
                 "CPL": (0.1, 0.5, 1.5, 3.0, 6.0)[ply % 5],
             })
     pd.DataFrame(rows).to_csv(source, index=False)
-    base = load_config()
+    base = load_config("configs/default_original.toml")
     config = replace(
         base, sample_games=3, sample_games_randomly=False,
         split=replace(base.split, train_games=1, calibration_games=1, test_games=1),

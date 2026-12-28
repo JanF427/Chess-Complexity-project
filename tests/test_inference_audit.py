@@ -60,7 +60,7 @@ def fit_models(run, config, features, family):
 def artifacts(tmp_path):
     source = tmp_path / "source.csv"
     pd.DataFrame([row for game in range(1, 16) for row in rows(game)]).to_csv(source, index=False)
-    base = load_config()
+    base = load_config("configs/default_original.toml")
     config = replace(base, paths=ProjectPaths(tmp_path, source, tmp_path / "results",
                      tmp_path / "models", tmp_path / "out", tmp_path / "logs"),
                      sample_games=15, sample_games_randomly=False,
@@ -223,6 +223,62 @@ def test_clock_values_and_unsupported_engine():
                                  [], clock_seconds=None, time_control=None)
 
 
+def test_excluded_base_groups_need_no_engine_or_clock():
+    extraction = {"use_fen": True, "use_clock": True, "use_eval_stats": True}
+    row = scoring._fen_feature_row(
+        chess.STARTING_FEN, {"extraction": extraction}, [], clock_seconds=None, time_control=None,
+        switches={"use_fen": False, "use_clock": False, "use_stockfish": False},
+    )
+    assert row.shape == (1, 0)
+
+
+def test_maia_without_direct_context_still_uses_ratings(monkeypatch):
+    from chess_complexity.maia import inference
+    from chess_complexity.maia.features import MAIA_COLUMNS
+
+    class FakeAdapter:
+        provenance = {"torch_version": "test"}
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def predict(self, positions):
+            position, = positions
+            assert (position.mover_rating, position.opponent_rating) == (1900, 2100)
+            moves = list(chess.Board(position.fen).legal_moves)
+            return [{move.uci(): 1 / len(moves) for move in moves}]
+
+    monkeypatch.setattr(inference, "MaiaAdapter", FakeAdapter)
+    record = {"selected_columns": MAIA_COLUMNS, "dependency": {
+        "torch_version": "test", "threads": 1, "weights_path": "unused", "upstream": {},
+    }}
+    args = dict(mover_rating=1900, opponent_rating=2100, preceding_fens=[],
+                allow_history_padding=True, clock_seconds=None, time_control=None)
+    row, context = inference.feature_row(record, chess.STARTING_FEN, **args)
+    assert list(row) == MAIA_COLUMNS
+    assert context["missing_clock_features"] == []
+    with pytest.raises(ValueError, match="ratings"):
+        inference.feature_row(record, chess.STARTING_FEN, **{**args, "mover_rating": None})
+    with pytest.raises(ValueError, match="history"):
+        inference.feature_row(record, chess.STARTING_FEN, **{**args, "allow_history_padding": False})
+
+
+def test_selected_order_and_saved_switches_are_checked(tmp_path):
+    groups = {"fen": ["a", "b"], "clock": ["time"], "eval": []}
+    write_json(tmp_path / "feature_group_manifest.json", groups)
+    saved = {"use_fen": True, "use_stockfish": False, "use_clock": False,
+             "use_maia": False, "use_ratings": False}
+    training = {"identities": {"training_features": saved}}
+    base = ["a", "b", "time"]
+    assert scoring.model_feature_contract(tmp_path, training, base, ["a", "b"]) == (["a", "b"], None, None)
+    for wrong in (["b", "a"], ["a"], base):
+        with pytest.raises(TrainingContractError, match="order"):
+            scoring.model_feature_contract(tmp_path, training, base, wrong)
+    saved.pop("use_clock")
+    with pytest.raises(TrainingContractError, match="switches"):
+        scoring.model_feature_contract(tmp_path, training, base, ["a", "b"])
+
+
 def test_extraction_tamper(artifacts):
     run, checkpoint, metadata, _, _ = artifacts
     metadata["extraction"]["use_clock"] = True
@@ -341,7 +397,7 @@ def test_empty_manifest_cli_error(artifacts, capsys):
 
 def test_search_reuses_existing_features_after_extractor_change(artifacts, monkeypatch):
     run, _, _, _, _ = artifacts
-    monkeypatch.setattr(scoring, "extractor_identity", lambda: {"changed": True})
+    monkeypatch.setattr("chess_complexity.checkpoints.extractor_identity", lambda: {"changed": True})
     with pytest.raises(TrainingContractError, match="extractor"):
         scoring.predict_fen(run, chess.STARTING_FEN)
     assert search(artifacts)[1]["searched_games"] == 2

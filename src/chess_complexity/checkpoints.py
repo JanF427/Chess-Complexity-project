@@ -7,6 +7,7 @@ import json
 import shutil
 import tempfile
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from chess_complexity.features.eval import (
 from chess_complexity.features.fen import extract_fen_features, fen_feature_group_columns
 from chess_complexity.progress import PhaseProgress, ProgressCallback
 
+GROUP_ORDER = ("fen", "clock", "eval", "ratings", "maia", "maia_stockfish", "omitted")
 CHECKPOINT_VERSION = 2
 METADATA_NAME = "checkpoint_metadata.json"
 MANIFEST_NAME = "feature_group_manifest.json"
@@ -69,10 +71,34 @@ def extractor_identity() -> dict[str, Any]:
     }
 
 
+def compatible_extractor(recorded: dict, *, scored: bool) -> bool:
+    current = extractor_identity()
+    if recorded == current:
+        return True
+    # The previously shipped v2 move extractor (LF and CRLF) has identical
+    # legacy semantics. Still require every other file and library to match.
+    if scored or not isinstance(recorded, dict) or not isinstance(recorded.get("files"), dict):
+        return False
+    old = recorded["files"].get("checkpoints.py")
+    if old not in (
+        "5f68d6a063e1dee3f8edb07e13b250f11996a8c92217aecac69d70cd9e4f7213",
+        "2e25b7e5a18d8f0ea1fa5f07d24f67acfc2a584bf850553c1e455b15aafdd553",
+    ):
+        return False
+    return recorded == {**current, "files": {**current["files"], "checkpoints.py": old}}
+
+
+def scored_identity() -> dict:
+    root = Path(__file__).parent
+    return {name: sha256_file(root / name) for name in (
+        "data/scored.py", "maia/scored.py", "maia/features.py",
+    )}
+
+
 def effective_extraction_config(
     config: ProjectConfig, *, games: int | None = None, random_sample: bool | None = None
 ) -> dict[str, Any]:
-    return {
+    settings = {
         "checkpoint_version": CHECKPOINT_VERSION,
         "maia_context_source": (
             source_identity(config.maia_context_csv, pd.read_csv(config.maia_context_csv, nrows=0).columns.tolist())
@@ -90,6 +116,19 @@ def effective_extraction_config(
         "eval_mate_pawns": config.features.eval_mate_pawns,
         "forced_line_gap_pawns": config.features.forced_line_gap_pawns,
     }
+    if config.source_format == "maia_stockfish":
+        settings.update(
+            source_format=config.source_format,
+            scored_files=scored_identity(),
+            scored_features=asdict(config.features),
+            scored_bands=[
+                {"name": band.name, "minimum": band.minimum, "maximum": band.maximum}
+                for band in config.targets.bands
+            ] if config.features.use_maia_stockfish else [],
+            source_test_games=config.split.test_games,
+            source_total_games=config.split.total_games,
+        )
+    return settings
 
 
 def fingerprint(value: dict[str, Any]) -> str:
@@ -151,14 +190,19 @@ def extract_frame(
 ) -> tuple[pd.DataFrame, dict[str, list[str]], dict[str, Any]]:
     effective = effective_extraction_config(config, games=games, random_sample=random_sample)
     source = config.paths.data_csv
-    raw = load_game_sample(
-        source,
-        games=effective["sample_games"],
-        random_sample=effective["sample_games_randomly"],
-        seed=config.game_pool_random_seed,
-        chunk_rows=config.chunk_rows,
-        progress=progress,
-    )
+    scored = config.source_format == "maia_stockfish"
+    extra_groups, details = {}, {}
+    if scored:
+        from chess_complexity.data.scored import add_ratings, load_scored
+
+        raw, extra_groups, details = load_scored(
+            config, effective["sample_games"], effective["sample_games_randomly"], progress,
+        )
+    else:
+        raw = load_game_sample(
+            source, games=effective["sample_games"], random_sample=effective["sample_games_randomly"],
+            seed=config.game_pool_random_seed, chunk_rows=config.chunk_rows, progress=progress,
+        )
     frame, summary = reconstruct_pre_move_positions(
         raw, progress=progress, use_clock=config.features.use_clock,
     )
@@ -178,7 +222,11 @@ def extract_frame(
         manifest["clock"] = list(CLOCK_FEATURE_COLUMNS)
     else:
         manifest["clock"] = []
-    if config.features.use_eval_stats:
+    if scored:
+        if config.features.use_ratings:
+            add_ratings(frame)
+        manifest.update(extra_groups)
+    elif config.features.use_eval_stats:
         eval_cols, depth_cols = _eval_columns(frame), _eval_depth_columns(frame)
         records = [
             extract_eval_features(
@@ -197,12 +245,39 @@ def extract_frame(
     else:
         manifest["eval"] = []
     frame = frame.rename(columns={"GameNum": "game_id", "GameID": "source_game_id", "MoveNumber": "full_move", "CPL": "raw_cpl"})
-    details = {"rows": len(frame), "games": summary.games, "dropped_first_rows": summary.dropped_first_rows}
+    details.update(rows=len(frame), games=summary.games, dropped_first_rows=summary.dropped_first_rows)
     return frame, manifest, details
 
 
-def _predictor_columns(manifest: dict[str, list[str]]) -> list[str]:
-    return manifest["fen"] + manifest["clock"] + manifest["eval"]
+def predictor_columns(manifest: dict[str, list[str]]) -> list[str]:
+    if (not isinstance(manifest, dict) or set(manifest) - set(GROUP_ORDER)
+            or not {"fen", "clock", "eval"} <= set(manifest)
+            or any(not isinstance(group, list) or not all(isinstance(c, str) for c in group)
+                   for group in manifest.values())):
+        raise CheckpointCompatibilityError("Invalid checkpoint feature groups.")
+    return [name for key in GROUP_ORDER for name in manifest.get(key, [])]
+
+
+def validate_scored_manifest(manifest: dict, extraction: dict) -> None:
+    """Ensure every scored predictor, including its position, follows the saved definitions."""
+    from chess_complexity.data.scored import extraction_settings
+    from chess_complexity.maia.features import RATING_COLUMNS
+    from chess_complexity.maia.scored import feature_groups
+
+    try:
+        settings = extraction_settings(extraction)
+        features = settings.features
+        fen = fen_feature_group_columns(features.fen_feature_groups) if features.use_fen else {}
+        expected = {
+            "fen": [column for group in fen.values() for column in group],
+            "clock": list(CLOCK_FEATURE_COLUMNS) if features.use_clock else [],
+            "ratings": list(RATING_COLUMNS) if features.use_ratings else [],
+            **feature_groups(settings),
+        }
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise CheckpointCompatibilityError("Incomplete scored extraction settings.") from exc
+    if manifest != expected:
+        raise CheckpointCompatibilityError("Scored feature groups disagree with extraction settings.")
 
 
 def create_checkpoint(
@@ -239,7 +314,7 @@ def create_checkpoint(
             progress({"phase": "write_checkpoint", "rows": len(frame)})
         checkpoint = temp / config.features.checkpoint_filename
         frame.to_pickle(checkpoint)
-        predictors = _predictor_columns(manifest)
+        predictors = predictor_columns(manifest)
         pd.DataFrame({"column": predictors}).to_csv(temp / PREDICTOR_COLUMNS_NAME, index=False)
         (temp / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         metadata = {
@@ -267,11 +342,18 @@ def create_checkpoint(
 
 def _mismatches(metadata: dict[str, Any], config: ProjectConfig, games: int | None, random_sample: bool | None) -> list[str]:
     expected = effective_extraction_config(config, games=games, random_sample=random_sample)
+    previous = metadata.get("extraction", {}).get("extractor")
+    if previous != expected["extractor"] and compatible_extractor(
+        previous, scored=config.source_format == "maia_stockfish",
+    ):
+        expected["extractor"] = previous
     mismatches: list[str] = []
     if metadata.get("checkpoint_version") != CHECKPOINT_VERSION:
         mismatches.append("checkpoint version")
     if metadata.get("extraction_fingerprint") != fingerprint(expected):
         mismatches.append("extraction configuration")
+    elif config.source_format == "maia_stockfish" and fingerprint(metadata.get("extraction")) != fingerprint(expected):
+        mismatches.append("scored extraction metadata")
     schema = pd.read_csv(config.paths.data_csv, nrows=0).columns.tolist()
     if metadata.get("source") != source_identity(config.paths.data_csv, schema):
         mismatches.append("source identity")
@@ -299,6 +381,11 @@ def load_checkpoint(
         raise CheckpointCompatibilityError("Checkpoint artifact is missing or corrupt.")
     frame = pd.read_pickle(checkpoint)
     predictors = metadata.get("predictor_columns", [])
+    if config.source_format == "maia_stockfish":
+        manifest = json.loads((directory / MANIFEST_NAME).read_text(encoding="utf-8"))
+        validate_scored_manifest(manifest, metadata["extraction"])
+        if predictors != predictor_columns(manifest):
+            raise CheckpointCompatibilityError("Scored predictor order disagrees with extraction settings.")
     if frame.columns.tolist() != metadata.get("frame_columns") or any(column not in frame for column in predictors):
         raise CheckpointCompatibilityError("Checkpoint column manifest does not match its artifact.")
     forbidden = {"log_cpl", "mistake_category", "preassigned_data_split"}

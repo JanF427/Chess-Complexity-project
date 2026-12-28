@@ -21,6 +21,11 @@ an original Python adapter, the official tokenization/configuration and a frozen
 policy head. The checkpoint key-name migration matches upstream's loader.
 Versioned upstream file hashes are shipped in the package's `maia/upstream.json`.
 
+The scored CSV importer reads previously exported move probabilities and
+engine scores. It neither loads nor modifies upstream Maia code or weights.
+The CSV lacks model revision and checksum information, so the adapter pins
+above cannot establish which model produced those probabilities.
+
 The official [5M model card at the pinned weight revision](https://huggingface.co/UofTCSSLab/Maia3-5M/blob/b6559de2398d7140b985f28fd2c19fb5e47ddabe/README.md)
 states: "CC BY 4.0 (paper); see repo for code/weights license". It links to
 CSSLab/maia3, whose LICENSE is AGPLv3, and explicitly lists research among the

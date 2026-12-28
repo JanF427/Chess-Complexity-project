@@ -6,22 +6,44 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
-from chess_complexity.config import load_config
+from chess_complexity.config import TrainingFeatures, load_config
 from chess_complexity.modeling.training import (
     CLASS_COLUMN,
     LOG_TARGET_COLUMN,
     TrainingContractError,
     _target_frame,
     assign_splits,
+    select_predictors,
 )
 from chess_complexity.paths import find_project_root
 
 
 class TrainingContractTests(unittest.TestCase):
+    def test_training_switches_require_available_nonempty_inputs(self):
+        groups = {"fen": ["material"], "clock": [], "eval": []}
+        for key in ("use_maia", "use_ratings", "use_clock", "use_stockfish"):
+            with self.subTest(key=key), self.assertRaisesRegex(TrainingContractError, key):
+                select_predictors(groups, TrainingFeatures(**{key: True}), has_extension=False)
+        with self.assertRaisesRegex(TrainingContractError, "at least one"):
+            select_predictors(groups, TrainingFeatures(use_fen=False), has_extension=False)
+
+    def test_base_clock_and_evaluations_are_independently_selectable(self):
+        groups = {"fen": ["material"], "clock": ["time"], "eval": ["gap"]}
+        for settings, expected in (
+            (TrainingFeatures(), ["material", "time", "gap"]),
+            (TrainingFeatures(use_stockfish=False), ["material", "time"]),
+            (TrainingFeatures(use_clock=False, use_fen=False), ["gap"]),
+        ):
+            base, extra, _ = select_predictors(groups, settings, has_extension=False)
+            self.assertEqual(base, expected)
+            self.assertEqual(extra, [])
+        with self.assertRaisesRegex(TrainingContractError, "already contains clock"):
+            select_predictors(groups, TrainingFeatures(), has_extension=True)
+
     @classmethod
     def setUpClass(cls):
         root = find_project_root(Path(__file__))
-        base = load_config(project_root=root)
+        base = load_config("configs/default_original.toml", project_root=root)
         cls.config = replace(
             base,
             sample_games=5,

@@ -3,28 +3,33 @@ name = "Chess Complexity and Move-Error Risk"
 random_seed = 42
 
 [paths]
-data_csv = "data/data_higher_ELO.csv"
+data_csv = "data/games_with_maia_stockfish.csv"
 results_dir = "results/new results"
 model_runs_dir = "results/new results/model_runs"
 fen_search_dir = "results/new results/fen_search"
 logs_dir = "results/new results/logs"
 
 [data]
-sample_games = 24000
+source_format = "maia_stockfish"
+sample_games = 30000
 sample_games_randomly = true
 game_pool_random_seed = 42
 chunk_rows = 200000
 
 [split]
-train_games = 20000
+train_games = 23000
 calibration_games = 2000
-test_games = 2000
+test_games = 5000
 random_seed = 43
 
 [features]
+# Extract all 363 current-position inputs once. Keep these settings for checkpoint reuse.
 use_fen = true
-use_clock = false
-use_eval_stats = false
+use_clock = true
+use_eval_stats = true
+use_ratings = true
+use_maia = true
+use_maia_stockfish = true
 checkpoint_filename = "feature_extraction_checkpoint.pkl"
 fen_feature_groups = [
   "material_piece_count", "mobility", "castling_king_history",
@@ -38,6 +43,28 @@ fen_feature_groups = [
 eval_top_j = 5
 eval_mate_pawns = 50.0
 forced_line_gap_pawns = 1.0
+
+[training_features]
+# Start with the 318 board features. Edit these switches between fits.
+# Either Maia group also includes omitted probability mass once.
+# See docs/maia-stockfish-checkpoint.md for the input definitions.
+use_fen = true
+use_clock = false
+use_stockfish = false       # Stockfish evaluation statistics
+use_ratings = false
+use_maia = false            # Retained Maia move summaries
+use_maia_stockfish = false  # Retained Maia probability by loss band
+use_history = false         # Previous boards as configured below
+
+[history]
+# Raw board features from earlier positions in the same game.
+previous_positions = 5
+same_player_only = false  # true selects the previous 5 turns of the current player
+use_all_features = false  # true selects every FEN group in the checkpoint
+historical_fen_feature_groups = [
+  "mobility", "checks_king_danger", "direct_threats",
+  "move_safety", "choice_difficulty", "sound_tactics",
+]
 
 [targets]
 regression_cpl_cap_pawns = 10.0
