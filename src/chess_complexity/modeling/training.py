@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 import warnings
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -64,9 +64,14 @@ from chess_complexity.checkpoints import (
     PREDICTOR_COLUMNS_NAME,
     fingerprint,
     load_checkpoint,
+    predictor_columns,
     sha256_file,
 )
-from chess_complexity.config import ProjectConfig, validate_config
+from chess_complexity.config import ProjectConfig, TrainingFeatures, validate_config
+from chess_complexity.data.scored import ELIGIBLE, SOURCE_SPLIT
+from chess_complexity.features.clock import CLOCK_FEATURE_COLUMNS
+from chess_complexity.maia.features import EXTENSION_COLUMNS, MAIA_COLUMNS, RATING_COLUMNS
+from chess_complexity.modeling.history import HistoryPlan
 from chess_complexity.progress import ProgressCallback
 
 RUN_VERSION = 1
@@ -106,9 +111,13 @@ def filter_pre_move_clock(frame: pd.DataFrame, minimum_seconds: float = 30.0) ->
     return kept, {"minimum_pre_move_seconds": float(minimum_seconds), "missing": "excluded", "counts": counts}
 
 
+def _selector_column(config: ProjectConfig) -> str | None:
+    return ELIGIBLE if config.source_format == "maia_stockfish" else config.training_row_selector_column
+
+
 def _apply_training_row_selector(frame: pd.DataFrame, config: ProjectConfig) -> pd.DataFrame:
     """Restrict model rows while retaining complete games in the checkpoint for Maia context."""
-    column = config.training_row_selector_column
+    column = _selector_column(config)
     if column is None:
         return frame
     if column not in frame:
@@ -390,14 +399,56 @@ def _target_frame(frame: pd.DataFrame, config: ProjectConfig) -> pd.DataFrame:
     return output
 
 
-def _load_predictors(checkpoint: Path, frame: pd.DataFrame) -> list[str]:
+def select_predictors(
+    groups: dict[str, list[str]], switches: TrainingFeatures, *, has_extension: bool,
+) -> tuple[list[str], list[str], dict[str, bool]]:
+    """Keep the original order within each validated source, independent of TOML key order."""
+    if has_extension and "maia" in groups:
+        raise TrainingContractError("A scored CSV checkpoint cannot be combined with a Maia extension.")
+    base = {
+        "use_fen": groups["fen"], "use_clock": groups["clock"], "use_stockfish": groups["eval"],
+        "use_ratings": groups.get("ratings", []), "use_maia": groups.get("maia", []),
+        "use_maia_stockfish": groups.get("maia_stockfish", []),
+    }
+    extra = {
+        "use_maia": MAIA_COLUMNS, "use_ratings": RATING_COLUMNS,
+        "use_clock": CLOCK_FEATURE_COLUMNS,
+    } if has_extension else {}
+    requested_groups = asdict(switches)
+    enabled = {"use_history": requested_groups.pop("use_history")}
+    for key, requested in requested_groups.items():
+        available = bool(base.get(key) or extra.get(key))
+        if requested and not available:
+            raise TrainingContractError(
+                f"[training_features].{key} requires features missing from the checkpoint "
+                "and supplied --feature-extension."
+            )
+        enabled[key] = available if requested is None else requested
+    columns = [name for key, group in base.items() if enabled[key] for name in group]
+    if enabled["use_maia"] or enabled["use_maia_stockfish"]:
+        columns.extend(groups.get("omitted", []))
+    additional = [name for key, group in extra.items() if enabled[key] for name in group]
+    if not columns and not additional and not enabled["use_history"]:
+        raise TrainingContractError("Select at least one available training feature group.")
+    if additional and groups["clock"]:
+        raise TrainingContractError(
+            "The Maia extension already contains clock columns. Use a checkpoint "
+            "extracted with [features].use_clock = false."
+        )
+    return columns, additional, enabled
+
+
+def _load_predictors(checkpoint: Path, frame: pd.DataFrame) -> dict[str, list[str]]:
     metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
     manifest = json.loads((checkpoint / MANIFEST_NAME).read_text(encoding="utf-8"))
     csv = pd.read_csv(checkpoint / PREDICTOR_COLUMNS_NAME)
     if list(csv.columns) != ["column"]:
         raise TrainingContractError("Checkpoint feature_columns.csv must contain one 'column' field.")
     predictors = csv["column"].astype(str).tolist()
-    manifest_columns = manifest.get("fen", []) + manifest.get("clock", []) + manifest.get("eval", [])
+    try:
+        manifest_columns = predictor_columns(manifest)
+    except ValueError as exc:
+        raise TrainingContractError("Checkpoint feature groups are invalid.") from exc
     if predictors != metadata.get("predictor_columns") or predictors != manifest_columns:
         raise TrainingContractError("Checkpoint predictor manifests disagree.")
     if not predictors or len(predictors) != len(set(predictors)):
@@ -405,8 +456,11 @@ def _load_predictors(checkpoint: Path, frame: pd.DataFrame) -> list[str]:
     missing = [column for column in predictors if column not in frame.columns]
     if missing:
         raise TrainingContractError(f"Checkpoint is missing predictor columns: {', '.join(missing[:5])}")
-    forbidden = {"raw_cpl", "pre_fen", "FEN", "MoveUCI", "game_id", "source_game_id", "Player", "Clock"}
-    forbidden.update(column for column in frame.columns if column.startswith("Eval_"))
+    forbidden = {
+        "raw_cpl", "pre_fen", "FEN", "MoveUCI", "game_id", "source_game_id", "Player", "Clock",
+        "CPL", "Eval", "SearchTimeSec", SPLIT_COLUMN, CLASS_COLUMN, LOG_TARGET_COLUMN, SOURCE_SPLIT, ELIGIBLE,
+    }
+    forbidden.update(column for column in frame.columns if column.startswith(("Eval_", "played_")))
     overlap = forbidden.intersection(predictors)
     if overlap:
         raise TrainingContractError(f"Predictor manifest contains forbidden leakage fields: {sorted(overlap)}")
@@ -417,7 +471,7 @@ def _load_predictors(checkpoint: Path, frame: pd.DataFrame) -> list[str]:
         raise TrainingContractError("Predictor columns contain nonnumeric values.")
     if np.isinf(values.to_numpy(dtype=float)).any():
         raise TrainingContractError("Predictor columns contain infinite values.")
-    return predictors
+    return manifest
 
 
 def assign_splits(frame: pd.DataFrame, config: ProjectConfig, split_file: Path | None = None) -> pd.DataFrame:
@@ -438,7 +492,23 @@ def assign_splits(frame: pd.DataFrame, config: ProjectConfig, split_file: Path |
         raise TrainingContractError(
             f"Checkpoint has {len(game_ids)} games; configuration requires {config.split.total_games}."
         )
-    if split_file is None:
+    fixed = None
+    if config.source_format == "maia_stockfish":
+        if SOURCE_SPLIT not in frame:
+            raise TrainingContractError("Scored checkpoints require the original source_split.")
+        source = frame[["game_id", SOURCE_SPLIT]].drop_duplicates().sort_values("game_id")
+        if source.game_id.duplicated().any() or not source[SOURCE_SPLIT].isin(["train", "test"]).all():
+            raise TrainingContractError("Invalid or conflicting scored game partitions.")
+        test = source[SOURCE_SPLIT].eq("test")
+        if int(test.sum()) != config.split.test_games:
+            raise TrainingContractError("Original test game count differs from the configuration.")
+        rng = np.random.default_rng(config.split.random_seed)
+        calibration = rng.permutation(source.loc[~test, "game_id"].to_numpy())[:config.split.calibration_games]
+        fixed = source.rename(columns={SOURCE_SPLIT: SPLIT_COLUMN})
+        fixed.loc[fixed.game_id.isin(calibration), SPLIT_COLUMN] = "calibration"
+    if split_file is None and fixed is not None:
+        split_data = fixed
+    elif split_file is None:
         shuffled = np.random.default_rng(config.split.random_seed).permutation(game_ids)
         counts = (config.split.train_games, config.split.calibration_games, config.split.test_games)
         assignments = np.repeat(SPLITS, counts)
@@ -454,6 +524,10 @@ def assign_splits(frame: pd.DataFrame, config: ProjectConfig, split_file: Path |
         expected = dict(zip(SPLITS, (config.split.train_games, config.split.calibration_games, config.split.test_games)))
         if split_data[SPLIT_COLUMN].value_counts().to_dict() != expected:
             raise TrainingContractError("Saved split counts do not match the configuration.")
+        if fixed is not None and not split_data.sort_values("game_id").reset_index(drop=True).equals(
+            fixed.reset_index(drop=True)
+        ):
+            raise TrainingContractError("Saved split changes the source test games or calibration assignment.")
     output = frame.merge(split_data, on="game_id", how="left", validate="many_to_one")
     if output[SPLIT_COLUMN].isna().any():
         raise TrainingContractError("Split assignment left checkpoint rows unassigned.")
@@ -731,16 +805,24 @@ def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path |
                      feature_extension: Path | None = None) -> PreparedTraining:
     validate_config(config)
     frame = load_checkpoint(checkpoint, config).sort_values(["game_id", "ply_number"]).reset_index(drop=True)
-    predictors = _load_predictors(checkpoint, frame)
+    groups = _load_predictors(checkpoint, frame)
+    predictors, extra, enabled = select_predictors(
+        groups, config.training_features, has_extension=feature_extension is not None,
+    )
+    checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
+    history = None
+    if enabled["use_history"]:
+        settings = config.history
+        if settings.use_all_features:
+            settings = replace(settings, historical_fen_feature_groups=config.features.fen_feature_groups)
+        history = HistoryPlan.build(settings, groups["fen"])
     extension_record = None
-    if feature_extension is not None:
+    if extra and feature_extension is not None:
         from chess_complexity.maia.extension import join_extension, load_extension
-        from chess_complexity.maia.features import EXTENSION_COLUMNS
 
-        checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
         additional = load_extension(feature_extension, frame, checkpoint_metadata)
         frame = join_extension(frame, additional)
-        predictors = [*predictors, *EXTENSION_COLUMNS]
+        predictors.extend(extra)
         extension_record = {
             "path": str(feature_extension.resolve()),
             "seal_sha256": sha256_file(feature_extension / "completion.json"),
@@ -749,19 +831,26 @@ def prepare_training(checkpoint: Path, config: ProjectConfig, split_file: Path |
             "dependency": json.loads((feature_extension / "dependency.json").read_text(encoding="utf-8")),
             "columns": EXTENSION_COLUMNS,
         }
-    frame[predictors] = _numeric_features(frame[predictors])
+    if predictors:
+        frame[predictors] = _numeric_features(frame[predictors])
     frame = assign_splits(_target_frame(frame, config), config, split_file)
-    frame = _apply_training_row_selector(frame, config)
+    selected = _apply_training_row_selector(frame, config)
+    if history is not None:
+        # Unselected positions are still valid context for later decisions in the same game.
+        selected = history.attach(selected, frame)
+        predictors.extend(history.columns)
+    frame = selected
     if require_classes:
         _require_classes(frame, config)
-    checkpoint_metadata = json.loads((checkpoint / METADATA_NAME).read_text(encoding="utf-8"))
     identities = {
         "checkpoint": {"path": str(checkpoint.resolve()),
                        "sha256": checkpoint_metadata["checkpoint_sha256"],
                        "extraction_fingerprint": checkpoint_metadata["extraction_fingerprint"]},
+        "training_features": enabled,
+        **({"history": asdict(history.settings)} if history is not None else {}),
         "feature_order": fingerprint({"columns": predictors}),
         "target": fingerprint(asdict(config.targets)),
-        "training_row_selector": fingerprint({"column": config.training_row_selector_column}),
+        "training_row_selector": fingerprint({"column": _selector_column(config)}),
         "split": fingerprint({"games": frame[["game_id", SPLIT_COLUMN]].drop_duplicates()
                               .sort_values("game_id").to_dict("records")}),
         **({"feature_extension": extension_record} if extension_record is not None else {}),

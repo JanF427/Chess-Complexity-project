@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import pickle
 import time
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,18 +23,24 @@ from chess_complexity.checkpoints import (
     MANIFEST_NAME,
     METADATA_NAME,
     PREDICTOR_COLUMNS_NAME,
-    extractor_identity,
+    compatible_extractor,
     fingerprint,
+    predictor_columns,
+    scored_identity,
     sha256_file,
+    validate_scored_manifest,
 )
-from chess_complexity.features.clock import inference_clock_feature_values
+from chess_complexity.config import HistoryConfig, TrainingFeatures
+from chess_complexity.features.clock import CLOCK_FEATURE_COLUMNS, inference_clock_feature_values
 from chess_complexity.features.fen import extract_fen_features
 from chess_complexity.features.parsers import parse_time_control_components
+from chess_complexity.modeling.history import HistoryPlan
 from chess_complexity.modeling.training import (
     TrainingContractError,
     _check_predictions,
     _numeric_features,
     load_model_run,
+    select_predictors,
 )
 
 BATCH_ROWS = 1024
@@ -126,7 +134,11 @@ def resolve_checkpoint(model_run: Path, checkpoint_override: Path | None = None,
             or not isinstance(extraction, dict)
             or fingerprint(extraction) != recorded["extraction_fingerprint"]):
         raise TrainingContractError("Checkpoint extraction fingerprint is invalid.")
-    if verify_extractor and extraction.get("extractor") != extractor_identity():
+    scored = extraction.get("source_format") == "maia_stockfish"
+    if verify_extractor and (
+        not compatible_extractor(extraction.get("extractor"), scored=scored)
+        or (scored and extraction.get("scored_files") != scored_identity())
+    ):
         raise TrainingContractError("Checkpoint extractor is incompatible with the installed feature code.")
     return checkpoint, metadata
 
@@ -140,11 +152,68 @@ def _feature_columns(checkpoint: Path, metadata: dict[str, Any]) -> list[str]:
             or len(columns) != len(set(columns))):
         raise TrainingContractError("Checkpoint feature manifest is invalid.")
     groups = _read_json(checkpoint / MANIFEST_NAME, "feature groups")
-    if any(not isinstance(groups.get(group), list) for group in ("fen", "clock", "eval")):
-        raise TrainingContractError("Checkpoint feature groups are invalid.")
-    if columns != metadata.get("predictor_columns") or columns != groups["fen"] + groups["clock"] + groups["eval"]:
+    extraction = metadata["extraction"]
+    try:
+        if extraction.get("source_format") == "maia_stockfish":
+            validate_scored_manifest(groups, extraction)
+        ordered = predictor_columns(groups)
+    except ValueError as exc:
+        raise TrainingContractError(f"Checkpoint feature groups are invalid: {exc}") from exc
+    if columns != metadata.get("predictor_columns") or columns != ordered:
         raise TrainingContractError("Checkpoint feature manifests disagree.")
     return columns
+
+
+def model_feature_contract(checkpoint, training, base_columns, model_columns):
+    """Rebuild the saved selection from the full checkpoint, including legacy full-schema runs."""
+    from chess_complexity.maia.inference import extension_contract
+
+    identities = training.get("identities", {})
+    extra = None
+    history = None
+    # Older full-schema SHAP runs have only an ordered column list.
+    manifest = checkpoint / MANIFEST_NAME
+    groups = (_read_json(manifest, "feature groups")
+              if "training_features" in identities or manifest.is_file() else {})
+    scored = "maia_stockfish" in groups
+    if scored and "training_features" not in identities:
+        raise TrainingContractError("Saved scored model has no training feature switches.")
+    if "history" in identities and "training_features" not in identities:
+        raise TrainingContractError("Saved history has no training feature switches.")
+    if "training_features" in identities:
+        saved = identities["training_features"]
+        # Older runs predate history and the native Maia/Stockfish group.
+        if isinstance(saved, dict) and not scored:
+            saved = {"use_history": False, "use_maia_stockfish": False, **saved}
+        if (not isinstance(saved, dict) or set(saved) != set(vars(TrainingFeatures()))
+                or not all(isinstance(value, bool) for value in saved.values())):
+            raise TrainingContractError("Invalid saved training feature switches.")
+        try:
+            ordered = predictor_columns(groups)
+        except ValueError as exc:
+            raise TrainingContractError(f"Checkpoint feature groups are invalid: {exc}") from exc
+        if ordered != base_columns:
+            raise TrainingContractError("Checkpoint feature groups disagree with the predictor manifest.")
+        has_extension = identities.get("feature_extension") is not None
+        base_columns, extra, _ = select_predictors(
+            groups, TrainingFeatures(**saved), has_extension=has_extension,
+        )
+        if bool(extra) != has_extension:
+            raise TrainingContractError("Saved feature selection disagrees with the extension.")
+        if saved["use_history"] != ("history" in identities):
+            raise TrainingContractError("Saved history disagrees with the training feature switches.")
+        if saved["use_history"]:
+            settings = identities["history"]
+            if not isinstance(settings, dict) or set(settings) != set(vars(HistoryConfig())):
+                raise TrainingContractError("Incomplete saved history settings.")
+            history = HistoryPlan.build(HistoryConfig.from_dict(settings), groups["fen"])
+            if model_columns != base_columns + extra + history.columns:
+                raise TrainingContractError("Saved historical feature order disagrees with the model.")
+            model_columns = base_columns + extra
+    extension = extension_contract(training, base_columns, model_columns, selected_columns=extra)
+    if extension is None and base_columns != model_columns:
+        raise TrainingContractError("Checkpoint and model run feature order disagree.")
+    return base_columns, extension, history
 
 
 def _score_loaded(models: tuple[Any, Any, Any, list[str], list[str]], features: pd.DataFrame, threads: int,
@@ -186,7 +255,71 @@ def _prior_adjusted(probabilities: np.ndarray, correction: dict[str, Any], class
     return adjusted
 
 
-def _fen_feature_row(fen: str, metadata: dict[str, Any], columns: list[str], *, clock_seconds: float | None, time_control: str | None) -> pd.DataFrame:
+def _read_scored_row(path: Path, fen: str) -> dict[str, str]:
+    """Keep raw strings, including signed mate zero, and read at most two records."""
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            header = reader.fieldnames or []
+            row = next(reader, None)
+            if (not row or len(set(header)) != len(header) or None in row
+                    or None in row.values() or next(reader, None) is not None):
+                raise TrainingContractError("--scored-row needs a unique CSV header and exactly one complete row.")
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise TrainingContractError(f"Cannot read --scored-row: {exc}") from exc
+    if row.get("pre_fen") != fen:
+        raise TrainingContractError("--scored-row pre_fen must match --fen.")
+    if row.get("maia_status") != "ok" or row.get("stockfish_status") != "ok":
+        raise TrainingContractError("--scored-row requires maia_status and stockfish_status both ok.")
+    return row
+
+
+def _scored_features(fen, metadata, switches, scored_row, mover_rating, opponent_rating):
+    from chess_complexity.data.scored import ENGINE, extraction_settings
+    from chess_complexity.maia.scored import extract_candidates
+
+    settings = extraction_settings(metadata["extraction"])
+    features = settings.features
+    settings.features = replace(
+        features,
+        use_eval_stats=features.use_eval_stats and switches.get("use_stockfish", True),
+        use_maia=features.use_maia and switches.get("use_maia", True),
+        use_maia_stockfish=features.use_maia_stockfish and switches.get("use_maia_stockfish", True),
+    )
+    row = _read_scored_row(scored_row, fen) if scored_row is not None else {}
+    record = {}
+    if settings.features.use_eval_stats or settings.features.use_maia_stockfish or settings.features.use_maia:
+        if not row:
+            raise TrainingContractError("This model requires a matching --scored-row CSV.")
+        if settings.features.use_eval_stats or settings.features.use_maia_stockfish:
+            engine = metadata.get("details", {}).get("engine")
+            if not isinstance(engine, dict) or any(
+                not engine.get(key) or row.get(key) != engine[key] for key in ENGINE
+            ):
+                raise TrainingContractError("--scored-row engine settings disagree with the checkpoint.")
+        try:
+            record.update(extract_candidates(row, settings))
+        except (KeyError, ValueError, OverflowError) as exc:
+            raise TrainingContractError(f"Invalid --scored-row candidates: {exc}") from exc
+    if features.use_ratings and switches.get("use_ratings", True):
+        if mover_rating is None and opponent_rating is None:
+            # Derive the mover from the board, never the played move or post-move FEN.
+            try:
+                w, b = float(row["WhiteElo"]), float(row["BlackElo"])
+                mover_rating, opponent_rating = (w, b) if chess.Board(fen).turn else (b, w)
+            except (KeyError, ValueError) as exc:
+                raise TrainingContractError("Supply both ratings or WhiteElo and BlackElo in --scored-row.") from exc
+        if any(r is None or not math.isfinite(r) or r < 0 for r in (mover_rating, opponent_rating)):
+            raise TrainingContractError("This model requires finite nonnegative mover and opponent ratings.")
+        record.update(mover_rating=mover_rating, opponent_rating=opponent_rating,
+                      rating_difference=mover_rating - opponent_rating)
+    return record
+
+
+def _fen_feature_row(fen: str, metadata: dict[str, Any], columns: list[str], *,
+                     clock_seconds: float | None, time_control: str | None,
+                     switches: dict[str, bool] | None = None, scored_row: Path | None = None,
+                     mover_rating: float | None = None, opponent_rating: float | None = None) -> pd.DataFrame:
     try:
         board = chess.Board(fen)
     except ValueError as exc:
@@ -196,13 +329,18 @@ def _fen_feature_row(fen: str, metadata: dict[str, Any], columns: list[str], *, 
     if board.is_game_over():
         raise TrainingContractError("FEN is terminal; there is no ongoing game to score.")
     extraction = metadata["extraction"]
-    if extraction.get("use_eval_stats"):
-        raise TrainingContractError("Single-FEN scoring does not support models requiring engine features.")
+    switches = switches or {}
     record: dict[str, float] = {}
-    if extraction.get("use_fen"):
+    if extraction.get("source_format") == "maia_stockfish":
+        record.update(_scored_features(fen, metadata, switches, scored_row, mover_rating, opponent_rating))
+    elif scored_row is not None:
+        raise TrainingContractError("--scored-row requires a maia_stockfish checkpoint.")
+    elif extraction.get("use_eval_stats") and switches.get("use_stockfish", True):
+        raise TrainingContractError("Single-FEN scoring does not support models requiring engine features.")
+    if extraction.get("use_fen") and switches.get("use_fen", True):
         enabled = {name: True for name in extraction.get("fen_feature_groups", [])}
         record.update(extract_fen_features(fen, enabled))
-    if extraction.get("use_clock"):
+    if extraction.get("use_clock") and switches.get("use_clock", True):
         if clock_seconds is None or not math.isfinite(clock_seconds) or clock_seconds < 0:
             raise TrainingContractError("Clock-enabled models require finite --clock-seconds >= 0.")
         base, increment = parse_time_control_components(time_control)
@@ -219,26 +357,35 @@ def predict_fen(model_run: Path, fen: str, *, checkpoint_override: Path | None =
                 clock_seconds: float | None = None, time_control: str | None = None,
                 mover_rating: float | None = None, opponent_rating: float | None = None,
                 preceding_fens: list[str] | None = None, allow_history_padding: bool = False,
-                maia_weights: Path | None = None) -> dict[str, Any]:
+                maia_weights: Path | None = None, scored_row: Path | None = None) -> dict[str, Any]:
     """Score one new position using its run's exact feature contract."""
 
     started = time.perf_counter()
     models, training = _load_run(model_run)
     checkpoint, metadata = resolve_checkpoint(model_run, checkpoint_override)
-    columns = _feature_columns(checkpoint, metadata)
-    from chess_complexity.maia.inference import extension_contract, feature_row
-    extension = extension_contract(training, columns, models[3])
-    if extension is None and columns != models[3]:
-        raise TrainingContractError("Checkpoint and model run feature order disagree.")
-    row = _fen_feature_row(fen, metadata, columns, clock_seconds=clock_seconds, time_control=time_control)
+    columns = models[3]
+    base, extension, history = model_feature_contract(
+        checkpoint, training, _feature_columns(checkpoint, metadata), columns,
+    )
+    row = _fen_feature_row(fen, metadata, base, clock_seconds=clock_seconds, time_control=time_control,
+                           scored_row=scored_row, mover_rating=mover_rating, opponent_rating=opponent_rating,
+                           switches=training.get("identities", {}).get("training_features"))
     context = None
+    previous = list(preceding_fens or ())
+    missing = []
+    if history is not None:
+        historical_row, missing = history.for_position(fen, previous)
     if extension:
+        from chess_complexity.maia.inference import feature_row
+
         extra, context = feature_row(extension, fen, mover_rating=mover_rating,
-            opponent_rating=opponent_rating, preceding_fens=preceding_fens,
+            opponent_rating=opponent_rating, preceding_fens=previous[-7:] if history is not None else previous,
             allow_history_padding=allow_history_padding, clock_seconds=clock_seconds,
             time_control=time_control, weights=maia_weights)
         row = pd.concat([row, extra], axis=1)
-        columns = models[3]
+    if history is not None:
+        row = pd.concat([row, historical_row], axis=1)
+    uses_clock = any(name in columns for name in CLOCK_FEATURE_COLUMNS)
     predicted, probabilities = _score_with_metadata(models, row, training)
     probability_type = "calibrated"
     correction = training.get("prior_correction")
@@ -257,8 +404,10 @@ def predict_fen(model_run: Path, fen: str, *, checkpoint_override: Path | None =
         "fen": fen, "predicted_log_cpl": float(predicted[0]), "bands": result_bands,
         "probability_type": probability_type,
         "maia_context": context,
-        "clock_seconds": clock_seconds if extension or metadata["extraction"].get("use_clock") else None,
-        "time_control": time_control if extension or metadata["extraction"].get("use_clock") else None,
+        **({"history": {"preceding_fens_supplied": len(previous), "missing_ply_offsets": missing}}
+           if history is not None else {}),
+        "clock_seconds": clock_seconds if uses_clock else None,
+        "time_control": time_control if uses_clock else None,
         "elapsed_ms": (time.perf_counter() - started) * 1000,
         "warning": "Probabilities are estimates for this position and do not establish generalization beyond the training population.",
     }
@@ -318,11 +467,9 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
     eligible_games = _split_games(model_run.resolve(), split)
     resolved, metadata = resolve_checkpoint(model_run, checkpoint, verify_artifact=True,
                                              verify_extractor=False)
-    columns = _feature_columns(resolved, metadata)
-    from chess_complexity.maia.inference import cached_rows, extension_contract
-    extension = extension_contract(training, columns, models[3])
-    if extension is None and columns != models[3]:
-        raise TrainingContractError("Checkpoint and model run feature order disagree.")
+    base_columns = _feature_columns(resolved, metadata)
+    columns = models[3]
+    _, extension, history = model_feature_contract(resolved, training, base_columns, columns)
     artifact = resolved / str(metadata["checkpoint_file"])
     try:
         frame = pd.read_pickle(artifact)
@@ -332,7 +479,7 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
         raise TrainingContractError("Checkpoint table disagrees with its column manifest.")
     if any(name not in frame for name in ("game_id", "source_game_id", "ply_number", "pre_fen")):
         raise TrainingContractError("Checkpoint lacks required position identity columns.")
-    if any(column not in frame for column in columns):
+    if any(column not in frame for column in base_columns):
         raise TrainingContractError("Checkpoint lacks saved predictor columns.")
     frame["game_id"] = _integer_ids(frame["game_id"], "checkpoint game IDs")
     frame["ply_number"] = _integer_ids(frame["ply_number"], "checkpoint ply IDs")
@@ -344,15 +491,32 @@ def search_checkpoint(model_run: Path, checkpoint: Path, *, split: str, top_n: i
         raise TrainingContractError("Checkpoint contains duplicate position keys or aliased game IDs.")
     if not eligible_games.issubset(set(frame["game_id"])):
         raise TrainingContractError("Checkpoint does not contain every game in the requested split.")
-    eligible_positions = int(frame["game_id"].isin(eligible_games).sum())
+    eligible = frame["game_id"].isin(eligible_games)
+    scored = metadata["extraction"].get("source_format") == "maia_stockfish"
+    if scored:
+        from chess_complexity.data.scored import ELIGIBLE
+
+        if ELIGIBLE not in frame or frame[ELIGIBLE].dtype != bool:
+            raise TrainingContractError("Checkpoint lacks valid scored eligibility flags.")
+        eligible &= frame[ELIGIBLE]
+    eligible_positions = int(eligible.sum())
     selected_games = sorted(eligible_games)[:max_games]
     selected = frame.loc[frame["game_id"].isin(selected_games)].copy().reset_index(drop=True)
     del frame
     if extension:
+        from chess_complexity.maia.inference import cached_rows
+
         selected = cached_rows(extension, selected, metadata, extension_override)
-        columns = models[3]
     if selected.empty:
         raise TrainingContractError("No checkpoint positions remain in the requested saved split.")
+    if history is not None:
+        # Keep whole games together until history is assembled, before batching.
+        selected = history.attach(selected, selected)
+    if scored:
+        # Failed scores can provide board history but cannot be prediction targets.
+        selected = selected.loc[selected[ELIGIBLE]].reset_index(drop=True)
+        if selected.empty:
+            raise TrainingContractError("No eligible scored positions in the requested games.")
     predicted = np.empty(len(selected))
     probabilities = np.empty((len(selected), len(models[4])))
     for start in range(0, len(selected), BATCH_ROWS):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from collections.abc import Sequence
@@ -24,6 +25,7 @@ from chess_complexity.modeling.training import (
     train_checkpoint,
 )
 from chess_complexity.modeling.tuning import benchmark_tuning_methods, tune_lightgbm
+from chess_complexity.run_jobs import run_lock, workspace_lock_path
 
 
 def explain_models(*args, **kwargs):
@@ -140,9 +142,16 @@ def build_parser() -> argparse.ArgumentParser:
     predict_parser.add_argument("--time-control", help="Clock time control, for example 180+2.")
     predict_parser.add_argument("--mover-rating", type=float)
     predict_parser.add_argument("--opponent-rating", type=float)
-    predict_parser.add_argument("--preceding-fens", nargs="*", help="Oldest first, ending before current FEN.")
+    predict_parser.add_argument("--preceding-fens", nargs="*", help=(
+        "Consecutive FENs for both players, oldest first, ending before the current position. "
+        "Supply twice the requested history length for same-player history."
+    ))
     predict_parser.add_argument("--allow-history-padding", action="store_true")
     predict_parser.add_argument("--maia-weights", type=Path, help="Relocated pinned Maia weights.")
+    predict_parser.add_argument("--scored-row", type=Path, help=(
+        "CSV header and one precomputed Maia/Stockfish row matching --fen. "
+        "Supply any required pre-move clock separately."
+    ))
     search_parser.add_argument("--feature-extension", type=Path)
     for command in ("extract-maia-features", "benchmark-maia", "extract-maia-stockfish-features"):
         sub = subparsers.add_parser(command)
@@ -209,19 +218,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                                weights=args.maia_weights, pilot=not args.full, batch_size=args.batch_size)
             else:
                 options.update(output=args.output, bootstrap_repeats=args.bootstrap_repeats)
-            import json
-
-            from chess_complexity.run_jobs import run_lock
-            with run_lock(config.paths.logs_dir / "supervised_run.lock"):
+            with run_lock(workspace_lock_path(config.paths.project_root)):
                 complete = supervised(mode, options, args.time_budget_minutes,
                                       progress=lambda event: print(json.dumps(event), flush=True))
             return 0 if complete else 1
         if args.command == "extract-maia-stockfish-features":
             from chess_complexity.maia.stockfish import extract
-            import json
-            from chess_complexity.run_jobs import run_lock
             bands = [band.__dict__ for band in config.targets.bands]
-            with run_lock(config.paths.logs_dir / "supervised_run.lock"):
+            with run_lock(workspace_lock_path(config.paths.project_root)):
                 output = extract(args.maia_extension, args.feature_extension, args.engine, bands,
                                  nodes=args.nodes, workers=args.workers, hash_mb=args.hash_mb,
                                  policy_mass=args.policy_mass,
@@ -261,6 +265,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "train":
             if args.automl is not None:
+                if args.feature_extension is not None:
+                    raise ConfigError("--feature-extension is not supported with --automl flaml.")
                 if args.model is not None or args.classification_strategy is not None or args.split_game_ids is not None:
                     raise ConfigError("FLAML tuning cannot be combined with fixed-model train overrides.")
                 if args.time_budget_minutes is None or args.outer_split_game_ids is None or args.inner_split_game_ids is None:
@@ -317,10 +323,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 clock_seconds=args.clock_seconds, time_control=args.time_control,
                 mover_rating=args.mover_rating, opponent_rating=args.opponent_rating,
                 preceding_fens=args.preceding_fens, allow_history_padding=args.allow_history_padding,
-                maia_weights=args.maia_weights,
+                maia_weights=args.maia_weights, scored_row=args.scored_row,
             )
             if args.format == "json":
-                import json
                 print(json.dumps(result, indent=2))
             else:
                 print(f"Model run: {result['model_run']}")
@@ -336,6 +341,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                           f"(CPL pawns {cpl_range}; "
                           f"threshold {band['decision_threshold']:.0%}; flagged={band['flagged']})")
                 print(f"Elapsed: {result['elapsed_ms']:.1f} ms")
+                if result.get("history", {}).get("missing_ply_offsets"):
+                    print(f"Unavailable history at ply offsets: {result['history']['missing_ply_offsets']}")
                 if result.get("maia_context"):
                     context = result["maia_context"]
                     print(f"Maia history: {context['preceding_positions_supplied']} preceding positions, "

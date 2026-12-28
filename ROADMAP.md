@@ -4,6 +4,11 @@ This roadmap builds the active model and workflow first. It removes the former r
 
 ## Status overview
 
+The milestones below record the earlier move CSV experiments. The
+[current workflow](docs/maia-stockfish-checkpoint.md) uses the 30,000-game
+scored CSV. A 31-game extraction and training check passed. The full
+feature extraction and model fits are pending review of the feature definitions.
+
 | Task | Status | Dependency |
 | --- | --- | --- |
 | M1-T01 Environment | Done | — |
@@ -112,14 +117,17 @@ uses only an inner split of the outer training games.
 - **Status:** Absorbed into M1-T08. The first active implementation searches existing compatible checkpoints; raw CSV search remains deferred.
 
 ## Public interfaces
-- `extract-features`
-- `train --model <name>`
-- `train --automl flaml --time-budget-minutes <n>`
+- `extract-features [--reuse-checkpoint <path>]`
+- `train --checkpoint <path> [--model <name>] [--split-game-ids <path>]`
+- `train --checkpoint <path> --automl flaml --time-budget-minutes <n> --outer-split-game-ids <path> --inner-split-game-ids <path>`
 - `benchmark-tuning-methods --checkpoint <path> --outer-split-game-ids <path> --inner-split-game-ids <path> --tuning-fold-game-ids <path> --time-budget-minutes 120`
-- `explain-models --model-runs <cfo-run> <random-run> --checkpoint <path> [--sample-size 1000 --sample-seed 46 --time-budget-minutes 20 --worker-threads 12]`
-- `benchmark-runtime --mode extract|train|automl|predict-fen --worker-threads <n>`
-- `predict-fen --model-run <path> --fen <FEN> [--checkpoint <path>] [--clock-seconds <n> --time-control <base+increment>] [--format text|json]`
+- `explain-models --model-runs <run> [<second-run>] --checkpoint <path> [--sample-size 1000 --sample-seed 46 --time-budget-minutes 20 --worker-threads 12]`
+- `predict-fen --model-run <path> --fen <FEN> [--checkpoint <path>] [--scored-row <path>] [--clock-seconds <n> --time-control <base+increment>] [--mover-rating <n> --opponent-rating <n>] [--preceding-fens <FEN> ...] [--format text|json]`
 - `search-fens --model-run <path> --checkpoint <path> --split <test|calibration|train> [--top-n 20 --max-games 100]`
+
+The [prediction guide](docs/environment/M1-T08.md) lists the inputs each
+saved model requires. The proposed `benchmark-runtime` command belongs to
+the deferred M1-T06 milestone.
 
 ## Completion target
 

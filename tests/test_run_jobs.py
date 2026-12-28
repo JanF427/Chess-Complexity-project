@@ -74,10 +74,18 @@ def test_os_lock_blocks_duplicate_and_is_released(tmp_path):
         process.close()
 
 
-def test_checkpoint_handoff_is_exact_and_failure_prevents_benchmark(tmp_path):
-    config = Path("configs/smoke_m1_t04a.toml").resolve()
-    (tmp_path / "config.toml").write_bytes(config.read_bytes())
-    launch = {"project_root": str(Path.cwd()), "mode": "extract-benchmark",
+@pytest.fixture
+def probe_config(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_bytes(Path("configs/smoke_m1_t04a.toml").read_bytes())
+    data = tmp_path / "data" / "data_higher_ELO.csv"
+    data.parent.mkdir()
+    data.write_text("probe-only placeholder")
+    return config
+
+
+def test_checkpoint_handoff_is_exact_and_failure_prevents_benchmark(tmp_path, probe_config):
+    launch = {"project_root": str(probe_config.parent), "mode": "extract-benchmark",
               "extraction_workers": 2, "benchmark_minutes": 1}
     exact = tmp_path / "exact_checkpoint"
     comparison = tmp_path / "comparison"
@@ -95,10 +103,9 @@ def test_checkpoint_handoff_is_exact_and_failure_prevents_benchmark(tmp_path):
         benchmark.assert_not_called()
 
 
-def test_controller_probe_completes_with_workers_and_heartbeat(tmp_path):
+def test_controller_probe_completes_with_workers_and_heartbeat(tmp_path, probe_config):
     # Test only launch/process mechanics: no dataset processing, extraction or training.
-    root = Path.cwd()
-    (tmp_path / "config.toml").write_bytes((root / "configs/smoke_m1_t04a.toml").read_bytes())
+    root = probe_config.parent
     write_json(tmp_path / "launch.json", {
         "project_root": str(root), "lock_file": str(tmp_path / "run.lock"), "mode": "probe",
     })
@@ -128,12 +135,8 @@ def test_stage_progress_does_not_confuse_heartbeat_with_rows(tmp_path):
     assert status["progress"]["completed"] == 32
 
 
-def test_actual_detached_start_survives_launcher_exit(tmp_path):
-    config_file = tmp_path / "config.toml"
-    config_file.write_bytes(Path("configs/smoke_m1_t04a.toml").read_bytes())
-    data = tmp_path / "data" / "data_higher_ELO.csv"
-    data.parent.mkdir()
-    data.write_text("probe-only placeholder")
+def test_actual_detached_start_survives_launcher_exit(tmp_path, probe_config):
+    config_file = probe_config
     code = (
         "import sys; from pathlib import Path; from chess_complexity.run_jobs import start; "
         "start(Path(sys.argv[1]), workers=2, minutes=1, mode='probe', project_root=Path(sys.argv[2]))"
@@ -172,7 +175,7 @@ def test_benchmark_uses_persisted_split_and_reports_completion(tmp_path):
                 "CPL": (0.1, 0.5, 1.5, 3.0, 6.0)[ply % 5],
             })
     pd.DataFrame(rows).to_csv(source, index=False)
-    base = load_config()
+    base = load_config("configs/default_original.toml")
     config = replace(
         base, sample_games=3, sample_games_randomly=False,
         split=replace(base.split, train_games=1, calibration_games=1, test_games=1),
