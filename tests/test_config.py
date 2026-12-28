@@ -89,7 +89,7 @@ class DefaultConfigTests(unittest.TestCase):
 
 
 @pytest.mark.parametrize(("original", "replacement", "error"), [
-    ("use_clock = false", 'use_clock = "false"', r"\[features\]\.use_clock.*boolean"),
+    ("use_clock = true", 'use_clock = "true"', r"\[features\]\.use_clock.*boolean"),
     ("worker_threads = 8", "worker_threads = 8.5", r"\[runtime\]\.worker_threads.*integer"),
     ("worker_threads = 8", "worker_threads = true", r"\[runtime\]\.worker_threads.*integer"),
 ])
